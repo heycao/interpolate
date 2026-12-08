@@ -11,7 +11,8 @@ type Outcome = { text: string } | Error
 type RpcHandlers = { status: (input: unknown) => Promise<unknown> }
 
 const SESSION = "ses_test"
-const ENTRY_KEY = `compact-k:${SESSION}`
+const ENTRY_KEY = `distill:${SESSION}`
+const LEGACY_ENTRY_KEY = `compact-k:${SESSION}`
 
 function assistant(id: string, toolCalls = 0): Message[] {
   return [
@@ -95,7 +96,7 @@ function harness(options: { stored?: Record<string, unknown>; rows?: Row[]; outc
       return hook
     },
     execute: () => {
-      if (!execute) throw new Error("compactk command was not registered")
+      if (!execute) throw new Error("distill command was not registered")
       return execute
     },
   }
@@ -136,6 +137,16 @@ describe("context hook", () => {
     expect(h.storage[ENTRY_KEY]).toEqual({ k: 2, summary: "SUMMARY BODY", ids: ["u1", "a1"] })
   })
 
+  test("reads a summary stored under the key used before the rename and rewrites it under the new one", async () => {
+    const h = harness({ stored: { [LEGACY_ENTRY_KEY]: { k: 2, ids: ["u1", "a1"], summary: "SUMMARY BODY" } } })
+    await plugin.setup(h.ctx)
+    const event: ContextEvent = { sessionID: SESSION, messages: conversation() }
+    await h.hook()(event)
+    expect(event.messages.map((message) => message.id)).toEqual([undefined, "u2", "a2", undefined])
+    expect(h.storage[ENTRY_KEY]).toEqual({ k: 2, ids: ["u1", "a1"], summary: "SUMMARY BODY" })
+    expect(h.storage[LEGACY_ENTRY_KEY]).toEqual({ k: 2, ids: ["u1", "a1"], summary: "SUMMARY BODY" })
+  })
+
   test("leaves the request untouched and warns once when no summarized message is present", async () => {
     const h = harness({ stored: { [ENTRY_KEY]: { k: 2, ids: ["gone-1", "gone-2"], summary: "SUMMARY BODY" } } })
     await plugin.setup(h.ctx)
@@ -150,7 +161,7 @@ describe("context hook", () => {
   })
 })
 
-describe("/compactk command", () => {
+describe("/distill command", () => {
   test("stores id anchors and posts notices that do not wake the model or echo the summary", async () => {
     const h = harness({ rows })
     await plugin.setup(h.ctx)
@@ -159,8 +170,8 @@ describe("/compactk command", () => {
     expect(h.generated[0]!.prompt).not.toContain("[3] user: second")
     expect(h.storage[ENTRY_KEY]).toEqual({ k: 2, ids: ["u1", "a1"], summary: "SUMMARY BODY" })
     expect(h.synthetics.map((notice) => notice.resume)).toEqual([false, false])
-    expect(h.synthetics[0]!.text).toBe("compactk: summarizing messages 1..2…")
-    expect(h.synthetics[1]!.text).toBe("compactk: compacted messages 1..2 of 4; messages 3..4 stay verbatim.")
+    expect(h.synthetics[0]!.text).toBe("distill: distilling messages 1..2…")
+    expect(h.synthetics[1]!.text).toBe("distill: distilled messages 1..2 of 4; messages 3..4 stay verbatim.")
   })
 
   test("refuses k values that are not positive integers without generating", async () => {
@@ -173,7 +184,7 @@ describe("/compactk command", () => {
   })
 })
 
-describe("/compactk summarization retry", () => {
+describe("/distill distillation retry", () => {
   test("retries a transient provider failure and still stores the entry", async () => {
     const h = harness({ rows, outcomes: [providerError("provider", 500, NETWORK_FAILURE, 0)] })
     await plugin.setup(h.ctx)
@@ -181,9 +192,9 @@ describe("/compactk summarization retry", () => {
     expect(h.generated).toHaveLength(2)
     expect(h.storage[ENTRY_KEY]).toEqual({ k: 2, ids: ["u1", "a1"], summary: "SUMMARY BODY" })
     expect(h.synthetics.map((notice) => notice.text)).toEqual([
-      "compactk: summarizing messages 1..2…",
-      `compactk: summarizing failed — provider (HTTP 500): ${NETWORK_FAILURE}; retry 2/4 in 0s…`,
-      "compactk: compacted messages 1..2 of 4; messages 3..4 stay verbatim.",
+      "distill: distilling messages 1..2…",
+      `distill: distilling failed — provider (HTTP 500): ${NETWORK_FAILURE}; retry 2/4 in 0s…`,
+      "distill: distilled messages 1..2 of 4; messages 3..4 stay verbatim.",
     ])
     expect(h.synthetics.every((notice) => notice.resume === false)).toBe(true)
   })
@@ -199,7 +210,7 @@ describe("/compactk summarization retry", () => {
     expect(texts).toHaveLength(5)
     expect(texts[1]).toContain("retry 2/4")
     expect(texts[3]).toContain("retry 4/4")
-    expect(texts[4]).toBe(`compactk: summarizing failed after 4 attempts — provider (HTTP 500): ${NETWORK_FAILURE}. Context unchanged.`)
+    expect(texts[4]).toBe(`distill: distilling failed after 4 attempts — provider (HTTP 500): ${NETWORK_FAILURE}. Context unchanged.`)
   })
 
   test("does not retry a failure that cannot succeed on retry", async () => {
@@ -209,7 +220,7 @@ describe("/compactk summarization retry", () => {
     await expect(h.execute()({ sessionID: SESSION, prompt: { text: "2" } })).rejects.toBe(failure)
     expect(h.generated).toHaveLength(1)
     expect(h.synthetics[1]!.text).toBe(
-      "compactk: summarizing failed after 1 attempt — invalid_request (HTTP 400): Prompt is too long. Context unchanged.",
+      "distill: distilling failed after 1 attempt — invalid_request (HTTP 400): Prompt is too long. Context unchanged.",
     )
   })
 
@@ -220,7 +231,7 @@ describe("/compactk summarization retry", () => {
     await expect(h.execute()({ sessionID: SESSION, prompt: { text: "2" } })).rejects.toBe(failure)
     expect(h.generated).toHaveLength(1)
     expect(h.synthetics[1]!.text).toBe(
-      "compactk: summarizing failed — rate_limit (HTTP 429): slow down; the provider asked for a 60s wait, over the 30s retry limit. Context unchanged.",
+      "distill: distilling failed — rate_limit (HTTP 429): slow down; the provider asked for a 60s wait, over the 30s retry limit. Context unchanged.",
     )
   })
 })
@@ -311,7 +322,7 @@ describe("status rpc", () => {
   test("answers from the stored entry and announces each phase of a run", async () => {
     const stored = harness({ stored: { [ENTRY_KEY]: { k: 2, ids: ["u1", "a1"], summary: "SUMMARY BODY" } } })
     await plugin.setup(stored.ctx)
-    expect(await stored.status(SESSION)).toEqual({ status: { phase: "compacted", k: 2 } })
+    expect(await stored.status(SESSION)).toEqual({ status: { phase: "distilled", k: 2 } })
 
     const failure = providerError("provider", 500, NETWORK_FAILURE, 0)
     const h = harness({ rows, outcomes: [failure] })
@@ -319,16 +330,16 @@ describe("status rpc", () => {
     expect(await h.status(SESSION)).toEqual({})
     await h.execute()({ sessionID: SESSION, prompt: { text: "2" } })
     expect(phases(h)).toEqual([
-      { phase: "summarizing", k: 2 },
+      { phase: "distilling", k: 2 },
       { phase: "retry", attempt: 2, attempts: 4 },
-      { phase: "compacted", k: 2 },
+      { phase: "distilled", k: 2 },
     ])
     expect(targets(h)).toEqual([
       ["changed", SESSION],
       ["changed", SESSION],
       ["changed", SESSION],
     ])
-    expect(await h.status(SESSION)).toEqual({ status: { phase: "compacted", k: 2 } })
+    expect(await h.status(SESSION)).toEqual({ status: { phase: "distilled", k: 2 } })
   })
 
   test("reports a run that gave up and a summary that is no longer in the context", async () => {
@@ -336,7 +347,7 @@ describe("status rpc", () => {
     const h = harness({ rows, outcomes: [failure] })
     await plugin.setup(h.ctx)
     await expect(h.execute()({ sessionID: SESSION, prompt: { text: "2" } })).rejects.toBe(failure)
-    expect(phases(h)).toEqual([{ phase: "summarizing", k: 2 }, { phase: "failed" }])
+    expect(phases(h)).toEqual([{ phase: "distilling", k: 2 }, { phase: "failed" }])
     expect(await h.status(SESSION)).toEqual({ status: { phase: "failed" } })
 
     const detached = harness({ stored: { [ENTRY_KEY]: { k: 2, ids: ["gone-1", "gone-2"], summary: "SUMMARY BODY" } } })
@@ -358,14 +369,14 @@ describe("status rpc", () => {
   })
 
   test("narrows the wire to well-formed statuses only", () => {
-    expect(parseStatus({ phase: "summarizing", k: 12 })).toEqual({ phase: "summarizing", k: 12 })
+    expect(parseStatus({ phase: "distilling", k: 12 })).toEqual({ phase: "distilling", k: 12 })
     expect(parseStatus({ phase: "retry", attempt: 2, attempts: 4 })).toEqual({ phase: "retry", attempt: 2, attempts: 4 })
-    expect(parseStatus({ phase: "compacted", k: 0 })).toEqual({ phase: "compacted", k: 0 })
+    expect(parseStatus({ phase: "distilled", k: 0 })).toEqual({ phase: "distilled", k: 0 })
     expect(parseStatus({ phase: "failed" })).toEqual({ phase: "failed" })
     expect(parseStatus({ phase: "not-in-context" })).toEqual({ phase: "not-in-context" })
-    for (const malformed of [undefined, null, "compacted", {}, { phase: "compacted" }, { phase: "summarizing", k: "1" }, { phase: "summarizing", k: -1 }, { phase: "retry", attempt: 1 }, { phase: "unknown" }])
+    for (const malformed of [undefined, null, "compacted", {}, { phase: "compacted" }, { phase: "summarizing", k: "1" }, { phase: "distilling", k: "1" }, { phase: "distilling", k: -1 }, { phase: "retry", attempt: 1 }, { phase: "unknown" }])
       expect(parseStatus(malformed)).toBeUndefined()
-    expect(parseReply({ status: { phase: "compacted", k: 3 } })).toEqual({ phase: "compacted", k: 3 })
+    expect(parseReply({ status: { phase: "distilled", k: 3 } })).toEqual({ phase: "distilled", k: 3 })
     expect(parseReply({})).toBeUndefined()
     expect(parseChange({ sessionID: SESSION, status: { phase: "failed" } })).toEqual({ sessionID: SESSION, status: { phase: "failed" } })
     expect(parseChange({ status: { phase: "failed" } })).toBeUndefined()
@@ -374,22 +385,22 @@ describe("status rpc", () => {
 
   test("formats each phase and marks the ones that need attention", () => {
     const statuses: Status[] = [
-      { phase: "summarizing", k: 12 },
+      { phase: "distilling", k: 12 },
       { phase: "retry", attempt: 2, attempts: 4 },
-      { phase: "compacted", k: 12 },
+      { phase: "distilled", k: 12 },
       { phase: "failed" },
       { phase: "not-in-context" },
     ]
     expect(statuses.map(formatStatus)).toEqual([
-      "summarizing 1–12…",
+      "distilling 1–12…",
       "retry 2/4…",
-      "1–12 compacted",
+      "1–12 distilled",
       "failed · context unchanged",
-      "summary not in context",
+      "distilled messages not in context",
     ])
     expect(statuses.filter((status) => ALERTING.has(status.phase)).map(formatStatus)).toEqual([
       "failed · context unchanged",
-      "summary not in context",
+      "distilled messages not in context",
     ])
   })
 })

@@ -5,7 +5,8 @@ import type { Status } from "./status.ts"
 
 const ANCHOR_START = "You MUST use this format for your response"
 const ANCHOR_END = "Do not mention the summary process or that context was compacted."
-const STORAGE_PREFIX = "compact-k:"
+const STORAGE_PREFIX = "distill:"
+const LEGACY_STORAGE_PREFIX = "compact-k:"
 const MAX_CHARS_PER_MESSAGE = 4000
 
 const FALLBACK_SUMMARY_PROMPT = [
@@ -173,6 +174,7 @@ export default Plugin.define({
     const warned = new Set<string>()
 
     const key = (sessionID: string) => `${STORAGE_PREFIX}${sessionID}`
+    const legacyKey = (sessionID: string) => `${LEGACY_STORAGE_PREFIX}${sessionID}`
 
     const notice = (sessionID: string, text: string) => ctx.session.synthetic({ sessionID, text, resume: false })
 
@@ -187,10 +189,12 @@ export default Plugin.define({
     const load = async (sessionID: string): Promise<Entry | undefined> => {
       const hit = memory.get(sessionID)
       if (hit) return hit
-      const stored = (await ctx.storage.get(key(sessionID))) as StoredEntry | undefined
+      const current = (await ctx.storage.get(key(sessionID))) as StoredEntry | undefined
+      const stored = current ?? ((await ctx.storage.get(legacyKey(sessionID))) as StoredEntry | undefined)
       if (!stored) return
       const entry = await withIDs(sessionID, stored)
       memory.set(sessionID, entry)
+      if (!current) await ctx.storage.set(key(sessionID), entry)
       return entry
     }
 
@@ -200,7 +204,7 @@ export default Plugin.define({
       status: async (input) => {
         const { sessionID } = input as { sessionID: string }
         const entry = await load(sessionID)
-        const current = states.get(sessionID) ?? (entry && { phase: "compacted" as const, k: entry.k })
+        const current = states.get(sessionID) ?? (entry && { phase: "distilled" as const, k: entry.k })
         return current ? { status: current } : {}
       },
     })
@@ -221,7 +225,7 @@ export default Plugin.define({
           warned.add(event.sessionID)
           await notice(
             event.sessionID,
-            `compactk: none of the ${entry.ids.length} summarized messages were found in the request; context left unchanged.`,
+            `distill: none of the ${entry.ids.length} distilled messages were found in the request; context left unchanged.`,
           )
           await announce(event.sessionID, { phase: "not-in-context" })
           return
@@ -245,27 +249,27 @@ export default Plugin.define({
 
     await ctx.command.transform((editor) => {
       editor.add({
-        name: "compactk",
+        name: "distill",
         description:
-          "Compact the first k messages into a summary; keep messages k+1..latest verbatim. Usage: /compactk <k>",
+          "Distill the first k messages into a summary; keep messages k+1..latest verbatim. Usage: /distill <k>",
         execute: async ({ sessionID, prompt }) => {
           const arg = (prompt.text ?? "").trim()
           const k = Number.parseInt(arg, 10)
           if (!Number.isInteger(k) || k < 1) {
-            await notice(sessionID, `compactk: ${arg ? `"${arg}" is not a count` : "pass a message count"} — /compactk <k>`)
+            await notice(sessionID, `distill: ${arg ? `"${arg}" is not a count` : "pass a message count"} — /distill <k>`)
             return
           }
           const messages = await ctx.session.context({ sessionID })
           if (messages.length <= k) {
-            await notice(sessionID, `compactk: nothing to compact — session has ${messages.length} messages (≤ ${k}).`)
+            await notice(sessionID, `distill: nothing to distill — session has ${messages.length} messages (≤ ${k}).`)
             return
           }
           const head = messages.slice(0, k)
           const transcript = serialize(head as ReadonlyArray<unknown>)
           const summaryPrompt = `${transcript}\n\n${await extractBuiltinPrompt(ctx.storage)}`
           const sessionModel = (await ctx.session.get({ sessionID }) as { model?: { providerID: string; id: string } }).model
-          await notice(sessionID, `compactk: summarizing messages 1..${k}…`)
-          await announce(sessionID, { phase: "summarizing", k })
+          await notice(sessionID, `distill: distilling messages 1..${k}…`)
+          await announce(sessionID, { phase: "distilling", k })
           const { text } = await withRetry(
             () => ctx.experimental.generate.text({ prompt: summaryPrompt, model: sessionModel }),
             (ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
@@ -273,7 +277,7 @@ export default Plugin.define({
               onRetry: async ({ attempt, delayMs, error }) => {
                 await notice(
                   sessionID,
-                  `compactk: summarizing failed — ${describeFailure(error)}; retry ${attempt}/${MAX_ATTEMPTS} in ${seconds(delayMs)}…`,
+                  `distill: distilling failed — ${describeFailure(error)}; retry ${attempt}/${MAX_ATTEMPTS} in ${seconds(delayMs)}…`,
                 )
                 await announce(sessionID, { phase: "retry", attempt, attempts: MAX_ATTEMPTS })
               },
@@ -281,8 +285,8 @@ export default Plugin.define({
                 await notice(
                   sessionID,
                   requestedMs === undefined
-                    ? `compactk: summarizing failed after ${attempts} ${attempts === 1 ? "attempt" : "attempts"} — ${describeFailure(error)}. Context unchanged.`
-                    : `compactk: summarizing failed — ${describeFailure(error)}; the provider asked for a ${seconds(requestedMs)} wait, over the ${seconds(MAX_DELAY_MS)} retry limit. Context unchanged.`,
+                    ? `distill: distilling failed after ${attempts} ${attempts === 1 ? "attempt" : "attempts"} — ${describeFailure(error)}. Context unchanged.`
+                    : `distill: distilling failed — ${describeFailure(error)}; the provider asked for a ${seconds(requestedMs)} wait, over the ${seconds(MAX_DELAY_MS)} retry limit. Context unchanged.`,
                 )
                 await announce(sessionID, { phase: "failed" })
               },
@@ -293,9 +297,9 @@ export default Plugin.define({
           await ctx.storage.set(key(sessionID), entry)
           await notice(
             sessionID,
-            `compactk: compacted messages 1..${k} of ${messages.length}; messages ${k + 1}..${messages.length} stay verbatim.`,
+            `distill: distilled messages 1..${k} of ${messages.length}; messages ${k + 1}..${messages.length} stay verbatim.`,
           )
-          await announce(sessionID, { phase: "compacted", k })
+          await announce(sessionID, { phase: "distilled", k })
         },
       })
     })

@@ -1,8 +1,8 @@
 {
-  "name": "compact-k",
+  "name": "distill",
   "version": "0.1.0",
   "type": "module",
-  "description": "OpenCode plugin: /compactk <k> compacts the first k messages into a summary, keeps the rest verbatim",
+  "description": "OpenCode plugin: /distill <k> distills the first k messages into a summary, keeps the rest verbatim",
   "exports": {
     ".": "./index.ts",
     "./rpc": "./rpc.ts",

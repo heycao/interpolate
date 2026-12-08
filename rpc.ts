@@ -18,7 +18,7 @@ const session = {
 } as const
 
 export const StatusRpc = Rpc.define({
-  id: "compact-k",
+  id: "distill",
   methods: {
     status: {
       input: session,

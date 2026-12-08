@@ -1,11 +1,11 @@
 export type Status =
-  | { phase: "summarizing"; k: number }
+  | { phase: "distilling"; k: number }
   | { phase: "retry"; attempt: number; attempts: number }
-  | { phase: "compacted"; k: number }
+  | { phase: "distilled"; k: number }
   | { phase: "failed" }
   | { phase: "not-in-context" }
 
-export const PHASES = ["summarizing", "retry", "compacted", "failed", "not-in-context"] as const
+export const PHASES = ["distilling", "retry", "distilled", "failed", "not-in-context"] as const
 
 export const ALERTING = new Set<Status["phase"]>(["failed", "not-in-context"])
 
@@ -18,12 +18,12 @@ export function parseStatus(value: unknown): Status | undefined {
   const field = record(value)
   if (!field) return undefined
   switch (field.phase) {
-    case "summarizing":
-      return count(field.k) ? { phase: "summarizing", k: field.k } : undefined
+    case "distilling":
+      return count(field.k) ? { phase: "distilling", k: field.k } : undefined
     case "retry":
       return count(field.attempt) && count(field.attempts) ? { phase: "retry", attempt: field.attempt, attempts: field.attempts } : undefined
-    case "compacted":
-      return count(field.k) ? { phase: "compacted", k: field.k } : undefined
+    case "distilled":
+      return count(field.k) ? { phase: "distilled", k: field.k } : undefined
     case "failed":
       return { phase: "failed" }
     case "not-in-context":
@@ -47,15 +47,15 @@ export function parseChange(value: unknown): { sessionID: string; status: Status
 
 export function formatStatus(status: Status): string {
   switch (status.phase) {
-    case "summarizing":
-      return `summarizing 1–${status.k}…`
+    case "distilling":
+      return `distilling 1–${status.k}…`
     case "retry":
       return `retry ${status.attempt}/${status.attempts}…`
-    case "compacted":
-      return `1–${status.k} compacted`
+    case "distilled":
+      return `1–${status.k} distilled`
     case "failed":
       return "failed · context unchanged"
     case "not-in-context":
-      return "summary not in context"
+      return "distilled messages not in context"
   }
 }

@@ -2,14 +2,14 @@ import { Database } from "bun:sqlite"
 
 type SessionRow = { seq: number; type: string; id: string; data: string }
 type HookMessage = { seq: number; id?: string; role: string }
-type Run = { k: number; total: number; summarizingSeq: number; compactedSeq: number; summarizedIds: string[] }
+type Run = { k: number; total: number; distillingSeq: number; distilledSeq: number; distilledIds: string[] }
 
 const DEFAULT_DATABASE = `${process.env.HOME}/.local/share/opencode/opencode.db`
 const STORAGE_PLUGIN_PREFIX = [..."compact-k"]
   .map((char) => char.charCodeAt(0).toString(16).padStart(4, "0"))
   .join("")
-const SUMMARIZING = /^compactk: summarizing messages 1\.\.(\d+)/
-const COMPACTED = /^compactk: compacted messages 1\.\.(\d+) of (\d+)/
+const DISTILLING = /^distill: distilling messages 1\.\.(\d+)/
+const DISTILLED = /^distill: distilled messages 1\.\.(\d+) of (\d+)/
 
 const [sessionID, databasePath = DEFAULT_DATABASE] = process.argv.slice(2)
 if (!sessionID) {
@@ -58,61 +58,61 @@ const promptTokens = (row: SessionRow): number => {
 }
 
 const runs: Run[] = []
-let pending: { k: number; summarizingSeq: number } | undefined
+let pending: { k: number; distillingSeq: number } | undefined
 for (const row of rows) {
   if (row.type !== "synthetic") continue
   const text: string = JSON.parse(row.data).text ?? ""
-  const summarizing = SUMMARIZING.exec(text)
-  if (summarizing) {
-    pending = { k: Number(summarizing[1]), summarizingSeq: row.seq }
+  const distilling = DISTILLING.exec(text)
+  if (distilling) {
+    pending = { k: Number(distilling[1]), distillingSeq: row.seq }
     continue
   }
-  const compacted = COMPACTED.exec(text)
-  if (!compacted || !pending) continue
+  const distilled = DISTILLED.exec(text)
+  if (!distilled || !pending) continue
   const started = pending
-  const summarizedIds = rows
-    .filter((candidate) => candidate.seq < started.summarizingSeq)
+  const distilledIds = rows
+    .filter((candidate) => candidate.seq < started.distillingSeq)
     .slice(0, started.k)
     .map((candidate) => candidate.id)
   runs.push({
-    k: Number(compacted[1]),
-    total: Number(compacted[2]),
-    summarizingSeq: started.summarizingSeq,
-    compactedSeq: row.seq,
-    summarizedIds,
+    k: Number(distilled[1]),
+    total: Number(distilled[2]),
+    distillingSeq: started.distillingSeq,
+    distilledSeq: row.seq,
+    distilledIds,
   })
   pending = undefined
 }
 
-const leaked = (messages: HookMessage[], cut: number, summarized: Set<string>) =>
-  messages.slice(cut).filter((message) => message.id !== undefined && summarized.has(message.id)).length
+const leaked = (messages: HookMessage[], cut: number, distilled: Set<string>) =>
+  messages.slice(cut).filter((message) => message.id !== undefined && distilled.has(message.id)).length
 
 const rowsKept = (messages: HookMessage[], cut: number) =>
   new Set(messages.slice(cut).map((message) => message.seq)).size
 
 const fmt = (value: number) => value.toLocaleString("en-US")
 
-console.log(`session ${sessionID}: ${fmt(rows.length)} stored rows, ${runs.length} compactk runs`)
+console.log(`session ${sessionID}: ${fmt(rows.length)} stored rows, ${runs.length} distill runs`)
 console.log()
 console.log("  #     k    rows  prompt before   prompt after | old slice(k)        | id anchor")
 console.log("                               (observed)        | kept   leaked      | kept   leaked  rows")
 
 let failures = 0
 runs.forEach((run, index) => {
-  const before = rows.findLast((row) => row.type === "assistant" && row.seq < run.summarizingSeq)
-  const after = rows.find((row) => row.type === "assistant" && row.seq > run.compactedSeq)
-  const messages = hookMessages(run.compactedSeq)
-  const summarized = new Set(run.summarizedIds)
+  const before = rows.findLast((row) => row.type === "assistant" && row.seq < run.distillingSeq)
+  const after = rows.find((row) => row.type === "assistant" && row.seq > run.distilledSeq)
+  const messages = hookMessages(run.distilledSeq)
+  const distilled = new Set(run.distilledIds)
 
   const oldBailed = messages.length <= run.k
   const oldKept = oldBailed ? 0 : messages.length - run.k
-  const oldLeaked = oldBailed ? leaked(messages, 0, summarized) : leaked(messages, run.k, summarized)
+  const oldLeaked = oldBailed ? leaked(messages, 0, distilled) : leaked(messages, run.k, distilled)
 
-  const last = messages.findLastIndex((message) => message.id !== undefined && summarized.has(message.id))
+  const last = messages.findLastIndex((message) => message.id !== undefined && distilled.has(message.id))
   let cut = last + 1
   while (cut < messages.length && messages[cut].role === "tool") cut += 1
   const newKept = messages.length - cut
-  const newLeaked = leaked(messages, cut, summarized)
+  const newLeaked = leaked(messages, cut, distilled)
   if (newLeaked !== 0) failures += 1
 
   console.log(
@@ -123,13 +123,13 @@ runs.forEach((run, index) => {
   )
 })
 
-const stored = db
-  .query("SELECT value FROM kv WHERE key = ?")
-  .get(`plugin:${STORAGE_PLUGIN_PREFIX}:compact-k:${sessionID}`) as { value: string } | null
+const readEntry = db.query("SELECT value FROM kv WHERE key = ?")
+const stored = (readEntry.get(`plugin:${STORAGE_PLUGIN_PREFIX}:distill:${sessionID}`) ??
+  readEntry.get(`plugin:${STORAGE_PLUGIN_PREFIX}:compact-k:${sessionID}`)) as { value: string } | null
 const storedEntry = stored ? (JSON.parse(stored.value) as { k?: number; ids?: string[] }) : undefined
 const anchored = Array.isArray(storedEntry?.ids)
 
 console.log()
 console.log(`stored entry: ${storedEntry ? `k=${storedEntry.k}, ${anchored ? `${storedEntry.ids?.length} id anchors` : "no id anchors (legacy; migrated on first request)"}` : "none"}`)
-console.log(`id anchor leak check: ${failures === 0 ? "PASS" : "FAIL"} (${runs.length - failures}/${runs.length} runs leave no summarized message in context)`)
+console.log(`id anchor leak check: ${failures === 0 ? "PASS" : "FAIL"} (${runs.length - failures}/${runs.length} runs leave no distilled message in context)`)
 process.exit(failures === 0 ? 0 : 1)

@@ -1,6 +1,6 @@
-# compact-k
+# distill
 
-OpenCode plugin: `/compactk <k>` — compacts the first k messages of the session
+OpenCode plugin: `/distill <k>` — distills the first k messages of the session
 into a summary using OpenCode's built-in compaction prompt; messages after k stay
 verbatim.
 
