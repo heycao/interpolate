@@ -4,7 +4,7 @@ import { ALERTING, formatStatus, parseChange, parseReply, parseStatus, type Stat
 
 type Message = { id?: string; role: "user" | "assistant" | "tool" | "system"; content: Array<Record<string, unknown>> }
 type ContextEvent = { sessionID: string; messages: Message[] }
-type Row = { id: string; type: string; text?: string }
+type Row = { id: string; type: string; text?: string; content?: Array<Record<string, unknown>> }
 type Notice = { sessionID: string; text: string; resume?: boolean | null }
 type Execute = (args: { sessionID: string; prompt: { text?: string } }) => Promise<void>
 type Outcome = { text: string } | Error
@@ -12,7 +12,6 @@ type RpcHandlers = { status: (input: unknown) => Promise<unknown> }
 
 const SESSION = "ses_test"
 const ENTRY_KEY = `distill:${SESSION}`
-const LEGACY_ENTRY_KEY = `compact-k:${SESSION}`
 
 function assistant(id: string, toolCalls = 0): Message[] {
   return [
@@ -42,6 +41,7 @@ function harness(options: { stored?: Record<string, unknown>; rows?: Row[]; outc
   let execute: Execute | undefined
   const emitted: Array<[name: string, data: unknown]> = []
   let handlers: RpcHandlers | undefined
+  const agents: Record<string, Record<string, unknown>> = {}
   const ctx = {
     storage: {
       get: async (key: string) => storage[key],
@@ -80,6 +80,10 @@ function harness(options: { stored?: Record<string, unknown>; rows?: Row[]; outc
         return { events: { emit: async (name: string, data: unknown) => void emitted.push([name, data]) } }
       },
     },
+    agent: {
+      transform: async (fn: (editor: { update: (id: string, change: (agent: Record<string, unknown>) => void) => void }) => void) =>
+        fn({ update: (id, change) => change((agents[id] ??= {})) }),
+    },
   }
   return {
     ctx: ctx as unknown as Parameters<typeof plugin.setup>[0],
@@ -87,6 +91,7 @@ function harness(options: { stored?: Record<string, unknown>; rows?: Row[]; outc
     synthetics,
     generated,
     emitted,
+    agents,
     status: async (sessionID: string) => {
       if (!handlers) throw new Error("rpc was not registered")
       return handlers.status({ sessionID }) as Promise<{ status?: unknown }>
@@ -128,23 +133,13 @@ describe("context hook", () => {
     expect(event.messages[0]!.content[0]!.text).toContain("SUMMARY BODY")
   })
 
-  test("migrates a legacy index-only entry by reading the session's own message list", async () => {
+  test("migrates an index-only entry by reading the session's own message list", async () => {
     const h = harness({ stored: { [ENTRY_KEY]: { k: 2, summary: "SUMMARY BODY" } }, rows })
     await plugin.setup(h.ctx)
     const event: ContextEvent = { sessionID: SESSION, messages: conversation() }
     await h.hook()(event)
     expect(event.messages.map((message) => message.id)).toEqual([undefined, "u2", "a2", undefined])
     expect(h.storage[ENTRY_KEY]).toEqual({ k: 2, summary: "SUMMARY BODY", ids: ["u1", "a1"] })
-  })
-
-  test("reads a summary stored under the key used before the rename and rewrites it under the new one", async () => {
-    const h = harness({ stored: { [LEGACY_ENTRY_KEY]: { k: 2, ids: ["u1", "a1"], summary: "SUMMARY BODY" } } })
-    await plugin.setup(h.ctx)
-    const event: ContextEvent = { sessionID: SESSION, messages: conversation() }
-    await h.hook()(event)
-    expect(event.messages.map((message) => message.id)).toEqual([undefined, "u2", "a2", undefined])
-    expect(h.storage[ENTRY_KEY]).toEqual({ k: 2, ids: ["u1", "a1"], summary: "SUMMARY BODY" })
-    expect(h.storage[LEGACY_ENTRY_KEY]).toEqual({ k: 2, ids: ["u1", "a1"], summary: "SUMMARY BODY" })
   })
 
   test("leaves the request untouched and warns once when no summarized message is present", async () => {
@@ -174,6 +169,35 @@ describe("/distill command", () => {
     expect(h.synthetics[1]!.text).toBe("distill: distilled messages 1..2 of 4; messages 3..4 stay verbatim.")
   })
 
+  test("feeds the summarizer the answers and the user's words, never the agent's reasoning", async () => {
+    const h = harness({
+      rows: [
+        { id: "u1", type: "user", text: "fix the login bug" },
+        {
+          id: "a1",
+          type: "assistant",
+          content: [{ type: "reasoning", text: "THINKING ABOUT THE FIX" }, { type: "text", text: "Fixed in login.ts." }],
+        },
+        ...rows.slice(2),
+      ],
+    })
+    await plugin.setup(h.ctx)
+    await h.execute()({ sessionID: SESSION, prompt: { text: "2" } })
+    const prompt = h.generated[0]!.prompt
+    expect(prompt).toContain("[1] user: fix the login bug")
+    expect(prompt).toContain("[2] assistant: Fixed in login.ts.")
+    expect(prompt).not.toContain("THINKING ABOUT THE FIX")
+  })
+
+  test("passes a message longer than four thousand characters to the summarizer whole", async () => {
+    const long = `BEGIN ${"detail ".repeat(1000)}END`
+    const h = harness({ rows: [{ id: "u1", type: "user", text: "first" }, { id: "a1", type: "assistant", content: [{ type: "text", text: long }] }, ...rows.slice(2)] })
+    await plugin.setup(h.ctx)
+    await h.execute()({ sessionID: SESSION, prompt: { text: "2" } })
+    expect(h.generated[0]!.prompt).toContain(`[2] assistant: ${long}`)
+    expect(h.generated[0]!.prompt).not.toContain("truncated")
+  })
+
   test("refuses k values that are not positive integers without generating", async () => {
     const h = harness({ rows })
     await plugin.setup(h.ctx)
@@ -181,6 +205,7 @@ describe("/distill command", () => {
     expect(h.generated).toHaveLength(0)
     expect(h.synthetics[0]!.resume).toBe(false)
     expect(h.synthetics[0]!.text).toContain('"soon" is not a count')
+    expect(h.emitted).toEqual([["changed", { sessionID: SESSION, status: { phase: "refused", reason: '"soon" is not a count' } }]])
   })
 })
 
@@ -315,6 +340,23 @@ describe("withRetry", () => {
   })
 })
 
+describe("distill-advisor subagent", () => {
+  test("is registered as a subagent that may only run the profile script", async () => {
+    const h = harness()
+    await plugin.setup(h.ctx)
+    const advisor = h.agents["distill-advisor"]!
+    expect(advisor).toMatchObject({ name: "Distill Advisor", mode: "subagent" })
+    expect(advisor.permissions).toEqual([
+      { action: "*", resource: "*", effect: "deny" },
+      { action: "external_directory", resource: "*", effect: "allow" },
+      { action: "shell", resource: expect.stringMatching(/^bun .*\/advisor\/profile\.ts \*$/), effect: "allow" },
+    ])
+    expect(advisor.system).toContain("--procedure")
+    expect(advisor.system).toContain("advisor/profile.ts")
+    expect(advisor.system).not.toContain("procedure.md")
+  })
+})
+
 describe("status rpc", () => {
   const phases = (h: ReturnType<typeof harness>): Status[] => h.emitted.map(([, data]) => (data as { status: Status }).status)
   const targets = (h: ReturnType<typeof harness>) => h.emitted.map(([name, data]) => [name, (data as { sessionID: string }).sessionID])
@@ -358,14 +400,18 @@ describe("status rpc", () => {
     expect(await detached.status(SESSION)).toEqual({ status: { phase: "not-in-context" } })
   })
 
-  test("leaves replies that change nothing unannounced", async () => {
+  test("announces each refusal and keeps the latest one as the status", async () => {
     const h = harness({ rows })
     await plugin.setup(h.ctx)
     await h.execute()({ sessionID: SESSION, prompt: { text: "soon" } })
+    expect(phases(h)).toEqual([{ phase: "refused", reason: '"soon" is not a count' }])
     await h.execute()({ sessionID: SESSION, prompt: { text: "4" } })
+    expect(phases(h)).toEqual([
+      { phase: "refused", reason: '"soon" is not a count' },
+      { phase: "refused", reason: "nothing to distill: session has 4 messages" },
+    ])
     expect(h.synthetics).toHaveLength(2)
-    expect(h.emitted).toEqual([])
-    expect(await h.status(SESSION)).toEqual({})
+    expect(await h.status(SESSION)).toEqual({ status: { phase: "refused", reason: "nothing to distill: session has 4 messages" } })
   })
 
   test("narrows the wire to well-formed statuses only", () => {
@@ -374,7 +420,25 @@ describe("status rpc", () => {
     expect(parseStatus({ phase: "distilled", k: 0 })).toEqual({ phase: "distilled", k: 0 })
     expect(parseStatus({ phase: "failed" })).toEqual({ phase: "failed" })
     expect(parseStatus({ phase: "not-in-context" })).toEqual({ phase: "not-in-context" })
-    for (const malformed of [undefined, null, "compacted", {}, { phase: "compacted" }, { phase: "summarizing", k: "1" }, { phase: "distilling", k: "1" }, { phase: "distilling", k: -1 }, { phase: "retry", attempt: 1 }, { phase: "unknown" }])
+    expect(parseStatus({ phase: "refused", reason: "nothing to distill: session has 4 messages" })).toEqual({
+      phase: "refused",
+      reason: "nothing to distill: session has 4 messages",
+    })
+    for (const malformed of [
+      undefined,
+      null,
+      "compacted",
+      {},
+      { phase: "compacted" },
+      { phase: "summarizing", k: "1" },
+      { phase: "distilling", k: "1" },
+      { phase: "distilling", k: -1 },
+      { phase: "retry", attempt: 1 },
+      { phase: "refused" },
+      { phase: "refused", reason: " " },
+      { phase: "refused", reason: 7 },
+      { phase: "unknown" },
+    ])
       expect(parseStatus(malformed)).toBeUndefined()
     expect(parseReply({ status: { phase: "distilled", k: 3 } })).toEqual({ phase: "distilled", k: 3 })
     expect(parseReply({})).toBeUndefined()
@@ -390,6 +454,7 @@ describe("status rpc", () => {
       { phase: "distilled", k: 12 },
       { phase: "failed" },
       { phase: "not-in-context" },
+      { phase: "refused", reason: "nothing to distill: session has 4 messages" },
     ]
     expect(statuses.map(formatStatus)).toEqual([
       "distilling 1–12…",
@@ -397,10 +462,12 @@ describe("status rpc", () => {
       "1–12 distilled",
       "failed · context unchanged",
       "distilled messages not in context",
+      "refused · nothing to distill: session has 4 messages",
     ])
     expect(statuses.filter((status) => ALERTING.has(status.phase)).map(formatStatus)).toEqual([
       "failed · context unchanged",
       "distilled messages not in context",
+      "refused · nothing to distill: session has 4 messages",
     ])
   })
 })

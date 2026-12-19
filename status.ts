@@ -4,15 +4,18 @@ export type Status =
   | { phase: "distilled"; k: number }
   | { phase: "failed" }
   | { phase: "not-in-context" }
+  | { phase: "refused"; reason: string }
 
-export const PHASES = ["distilling", "retry", "distilled", "failed", "not-in-context"] as const
+export const PHASES = ["distilling", "retry", "distilled", "failed", "not-in-context", "refused"] as const
 
-export const ALERTING = new Set<Status["phase"]>(["failed", "not-in-context"])
+export const ALERTING = new Set<Status["phase"]>(["failed", "not-in-context", "refused"])
 
 const record = (value: unknown): Record<string, unknown> | undefined =>
   typeof value === "object" && value !== null ? (value as Record<string, unknown>) : undefined
 
 const count = (value: unknown): value is number => typeof value === "number" && Number.isInteger(value) && value >= 0
+
+const reason = (value: unknown): value is string => typeof value === "string" && value.trim().length > 0
 
 export function parseStatus(value: unknown): Status | undefined {
   const field = record(value)
@@ -28,6 +31,8 @@ export function parseStatus(value: unknown): Status | undefined {
       return { phase: "failed" }
     case "not-in-context":
       return { phase: "not-in-context" }
+    case "refused":
+      return reason(field.reason) ? { phase: "refused", reason: field.reason } : undefined
     default:
       return undefined
   }
@@ -57,5 +62,7 @@ export function formatStatus(status: Status): string {
       return "failed · context unchanged"
     case "not-in-context":
       return "distilled messages not in context"
+    case "refused":
+      return `refused · ${status.reason}`
   }
 }

@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "compact-k",
+      "name": "distill",
       "dependencies": {
         "@opencode/plugin": "latest",
       },

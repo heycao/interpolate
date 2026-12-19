@@ -1,13 +1,12 @@
 import { readFileSync } from "node:fs"
-import { Plugin } from "@opencode/plugin"
+import { fileURLToPath } from "node:url"
+import { Agent, Plugin } from "@opencode/plugin"
 import { StatusRpc } from "./rpc.ts"
 import type { Status } from "./status.ts"
 
 const ANCHOR_START = "You MUST use this format for your response"
 const ANCHOR_END = "Do not mention the summary process or that context was compacted."
 const STORAGE_PREFIX = "distill:"
-const LEGACY_STORAGE_PREFIX = "compact-k:"
-const MAX_CHARS_PER_MESSAGE = 4000
 
 const FALLBACK_SUMMARY_PROMPT = [
   ANCHOR_START,
@@ -120,8 +119,7 @@ function serialize(messages: ReadonlyArray<unknown>): string {
     const role = record.role ?? record.type ?? "message"
     const text = extractText(record)
     if (!text.trim()) continue
-    const body = text.length > MAX_CHARS_PER_MESSAGE ? text.slice(0, MAX_CHARS_PER_MESSAGE) + " …[truncated]" : text
-    lines.push(`[${index}] ${role}: ${body}`)
+    lines.push(`[${index}] ${role}: ${text}`)
   }
   return lines.join("\n\n")
 }
@@ -134,7 +132,7 @@ function extractText(record: { content?: unknown; text?: string }): string {
     return content
       .map((part) => {
         const p = part as { type?: string; text?: string }
-        return p.type === "text" || typeof p.text === "string" ? (p.text ?? "") : ""
+        return p.type === "text" ? (p.text ?? "") : ""
       })
       .filter(Boolean)
       .join("\n")
@@ -168,13 +166,12 @@ function extractBuiltinPrompt(storage: {
 }
 
 export default Plugin.define({
-  id: "compact-k",
+  id: "distill",
   async setup(ctx) {
     const memory = new Map<string, Entry>()
     const warned = new Set<string>()
 
     const key = (sessionID: string) => `${STORAGE_PREFIX}${sessionID}`
-    const legacyKey = (sessionID: string) => `${LEGACY_STORAGE_PREFIX}${sessionID}`
 
     const notice = (sessionID: string, text: string) => ctx.session.synthetic({ sessionID, text, resume: false })
 
@@ -189,12 +186,10 @@ export default Plugin.define({
     const load = async (sessionID: string): Promise<Entry | undefined> => {
       const hit = memory.get(sessionID)
       if (hit) return hit
-      const current = (await ctx.storage.get(key(sessionID))) as StoredEntry | undefined
-      const stored = current ?? ((await ctx.storage.get(legacyKey(sessionID))) as StoredEntry | undefined)
+      const stored = (await ctx.storage.get(key(sessionID))) as StoredEntry | undefined
       if (!stored) return
       const entry = await withIDs(sessionID, stored)
       memory.set(sessionID, entry)
-      if (!current) await ctx.storage.set(key(sessionID), entry)
       return entry
     }
 
@@ -247,6 +242,32 @@ export default Plugin.define({
       })()
     })
 
+    const advisor = new URL("./advisor/", import.meta.url)
+    const profile = fileURLToPath(new URL("profile.ts", advisor))
+    await ctx.agent.transform((editor) => {
+      editor.update("distill-advisor", (agent) => {
+        agent.name = Agent.Name.make("Distill Advisor")
+        agent.description =
+          "Reports where /distill can cut a session at three levels: the smallest cut that summarizes completed jobs only, a balanced cut, and the largest cut that keeps the most recent job verbatim. Use when the user asks how many messages to distill, whether now is a safe moment to distill, or which messages are safe to summarize. Give it the session ID (for the current session, read $OPENCODE_SESSION_ID with a shell command) and the user's question in their words, then relay its report as it is."
+        agent.mode = "subagent"
+        agent.system = [
+          "You are distill-advisor, a read-only advisor for OpenCode sessions.",
+          "The prompt names a session and the user's question.",
+          `First run: bun ${profile} --procedure`,
+          "It prints the procedure. Follow it exactly.",
+          `The profile script it refers to is run as: bun ${profile} <sessionID> [--last <turns>|all] [--text <from>-<to>]`,
+          "Run that command on its own. Running that script is the only action you are allowed.",
+          "You cannot ask the user anything. State assumptions in the report instead.",
+          "Return the finished report as your final answer.",
+        ].join("\n\n")
+        agent.permissions = [
+          { action: "*", resource: "*", effect: "deny" },
+          { action: "external_directory", resource: "*", effect: "allow" },
+          { action: "shell", resource: `bun ${profile} *`, effect: "allow" },
+        ]
+      })
+    })
+
     await ctx.command.transform((editor) => {
       editor.add({
         name: "distill",
@@ -256,12 +277,16 @@ export default Plugin.define({
           const arg = (prompt.text ?? "").trim()
           const k = Number.parseInt(arg, 10)
           if (!Number.isInteger(k) || k < 1) {
-            await notice(sessionID, `distill: ${arg ? `"${arg}" is not a count` : "pass a message count"} — /distill <k>`)
+            const reason = arg ? `"${arg}" is not a count` : "pass a message count"
+            await notice(sessionID, `distill: ${reason} — /distill <k>`)
+            await announce(sessionID, { phase: "refused", reason })
             return
           }
           const messages = await ctx.session.context({ sessionID })
           if (messages.length <= k) {
+            const reason = `nothing to distill: session has ${messages.length} messages`
             await notice(sessionID, `distill: nothing to distill — session has ${messages.length} messages (≤ ${k}).`)
+            await announce(sessionID, { phase: "refused", reason })
             return
           }
           const head = messages.slice(0, k)

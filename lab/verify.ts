@@ -5,7 +5,7 @@ type HookMessage = { seq: number; id?: string; role: string }
 type Run = { k: number; total: number; distillingSeq: number; distilledSeq: number; distilledIds: string[] }
 
 const DEFAULT_DATABASE = `${process.env.HOME}/.local/share/opencode/opencode.db`
-const STORAGE_PLUGIN_PREFIX = [..."compact-k"]
+const STORAGE_PLUGIN_PREFIX = [..."distill"]
   .map((char) => char.charCodeAt(0).toString(16).padStart(4, "0"))
   .join("")
 const DISTILLING = /^distill: distilling messages 1\.\.(\d+)/
@@ -124,8 +124,7 @@ runs.forEach((run, index) => {
 })
 
 const readEntry = db.query("SELECT value FROM kv WHERE key = ?")
-const stored = (readEntry.get(`plugin:${STORAGE_PLUGIN_PREFIX}:distill:${sessionID}`) ??
-  readEntry.get(`plugin:${STORAGE_PLUGIN_PREFIX}:compact-k:${sessionID}`)) as { value: string } | null
+const stored = readEntry.get(`plugin:${STORAGE_PLUGIN_PREFIX}:distill:${sessionID}`) as { value: string } | null
 const storedEntry = stored ? (JSON.parse(stored.value) as { k?: number; ids?: string[] }) : undefined
 const anchored = Array.isArray(storedEntry?.ids)
 

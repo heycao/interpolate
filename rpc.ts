@@ -5,7 +5,7 @@ const count = { type: "number" } as const
 
 const status = {
   type: "object",
-  properties: { phase: { type: "string", enum: PHASES }, k: count, attempt: count, attempts: count },
+  properties: { phase: { type: "string", enum: PHASES }, k: count, attempt: count, attempts: count, reason: { type: "string" } },
   required: ["phase"],
   additionalProperties: false,
 } as const

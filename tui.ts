@@ -77,6 +77,6 @@ const statusLine = (context: Context): SlotClaim<"prompt.footer.status"> => ({
 })
 
 export default Plugin.define({
-  id: "compact-k",
+  id: "distill",
   setup: (context) => context.ui.slot(statusLine(context)),
 })
