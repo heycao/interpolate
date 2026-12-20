@@ -12,7 +12,8 @@
     "index.ts",
     "rpc.ts",
     "status.ts",
-    "tui.ts"
+    "tui.ts",
+    "advisor"
   ],
   "scripts": {
     "typecheck": "tsc --noEmit"
