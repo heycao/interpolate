@@ -58,7 +58,12 @@ type StoredEntry = Entry | LegacyEntry
 
 const DISTILLOR = "distillor"
 const SUMMARIZE_JOB = "DISTILLOR JOB: summarize"
+const ADVISE_JOB = "DISTILLOR JOB: advise"
 const SUMMARY_HEADING = "## Objective"
+const LEVELS = { momentum: 1, balance: 2, performative: 3 } as const
+type Level = keyof typeof LEVELS
+const LEVEL_NAMES = Object.keys(LEVELS) as Level[]
+const COUNT = "[1-9][0-9]*"
 const FENCE = /^```[^\n]*\n([\s\S]*?)\n```$/
 const FAIR_USAGE = "Fair Usage Policy"
 const TRANSIENT = new Set(["rate_limit", "overloaded", "provider", "transport", "unusable"])
@@ -74,7 +79,7 @@ type RetryHooks = {
   onGiveUp: (info: { attempts: number; requestedMs?: number; error: unknown }) => Promise<unknown>
 }
 
-type FailureFields = { label?: unknown; reason?: unknown; status?: unknown; retryAfterMs?: unknown; message?: unknown }
+type FailureFields = { label?: unknown; reason?: unknown; status?: unknown; retryAfterMs?: unknown; message?: unknown; report?: unknown }
 
 const failureFields = (error: unknown): FailureFields =>
   typeof error === "object" && error !== null ? (error as FailureFields) : {}
@@ -151,7 +156,9 @@ function extractText(record: { content?: unknown; text?: string }): string {
   return ""
 }
 
-const failure = (label: string, reason: string, message: string, extra: { status?: number; retryAfterMs?: number } = {}) =>
+type FailureExtra = { status?: number; retryAfterMs?: number; report?: string }
+
+const failure = (label: string, reason: string, message: string, extra: FailureExtra = {}) =>
   Object.assign(new Error(message), { label, reason, ...extra })
 
 const retryAfterMs = (headers: unknown): number | undefined => {
@@ -195,17 +202,53 @@ const unfence = (text: string) => FENCE.exec(text.trim())?.[1] ?? text.trim()
 
 type Reply = { type?: string; text?: string; content?: unknown; error?: unknown; outcome?: string }
 
-function replyOf(messages: ReadonlyArray<unknown>): string {
+function finalReply(messages: ReadonlyArray<unknown>): string {
   const rows = messages as Reply[]
   const answer = rows.findLast((row) => row.type === "assistant")
   const end = rows.findLast((row) => row.type === "idle")
   if (answer?.error) throw providerFailure(answer.error)
-  if (!answer) throw end?.error ? providerFailure(end.error) : failure("no reply", "no_reply", "the summarizer returned no reply")
-  if (end?.outcome && end.outcome !== "succeeded") throw failure("interrupted", "interrupted", "the summarizer stopped before it finished")
+  if (!answer) throw end?.error ? providerFailure(end.error) : failure("no reply", "no_reply", "distillor returned no reply")
+  if (end?.outcome && end.outcome !== "succeeded") throw failure("interrupted", "interrupted", "distillor stopped before it finished")
   const text = unfence(extractText(answer))
   if (!text) throw failure("unusable reply", "unusable", "the reply has no text")
-  if (!text.includes(SUMMARY_HEADING)) throw failure("unusable reply", "unusable", `the reply has no "${SUMMARY_HEADING}" heading`)
   return text
+}
+
+const summaryOf = (reply: string): string => {
+  if (!reply.includes(SUMMARY_HEADING)) throw failure("unusable reply", "unusable", `the reply has no "${SUMMARY_HEADING}" heading`)
+  return reply
+}
+
+type Cut = { k: number } | { reason: string; report: string }
+
+const CONTINUATION = `(?:\\n[ \\t]+(?![ \\t]*level \\d)[^\\n]*)*`
+const collapse = (text: string) => text.replace(/\s+/g, " ").trim()
+
+const parseCut = (report: string, level: Level): { k?: number; reason?: string } | undefined => {
+  const line = new RegExp(`^[\\t ]*level ${LEVELS[level]} · (?:max )?${level}[\\t ]+(?:k = (${COUNT})\\b|no cut: *(.*${CONTINUATION})$)`, "m").exec(report)
+  const machine = /^[\t ]*k: momentum=(\S+)[\t ]+balance=(\S+)[\t ]+performative=(\S+)/m.exec(report)
+  const whole = new RegExp(`^no (?:cut at any level yet|safe k) —.*$((?:\\n[ \\t]+.*)+)`, "m").exec(report)
+  const value = machine && ({ momentum: machine[1], balance: machine[2], performative: machine[3] } as Record<Level, string>)[level]
+  if (value && new RegExp(`^${COUNT}$`).test(value)) return { k: Number(value) }
+  if (value === "-" || line?.[2]) return { reason: collapse(line?.[2] || whole?.[1] || "") || "the report marks this level as no cut" }
+  if (line?.[1]) return { k: Number(line[1]) }
+  return undefined
+}
+
+const cutOf =
+  (level: Level) =>
+  (report: string): Cut => {
+    const cut = parseCut(report, level)
+    if (!cut) throw failure("unusable report", "unusable", `the report has no k for level ${LEVELS[level]} (${level})`, { report })
+    return cut.k !== undefined ? { k: cut.k } : { reason: cut.reason ?? "the report marks this level as no cut", report }
+  }
+
+function advisePrompt(sessionID: string, level: Level): string {
+  return [
+    ADVISE_JOB,
+    `Session: ${sessionID}`,
+    `The user ran /distill ${level}. Report the three levels for this session; the command takes the k for level ${LEVELS[level]} (${level}) from your report.`,
+  ].join("\n")
 }
 
 function summarizePrompt(transcript: string, template: string): string {
@@ -320,18 +363,19 @@ export default Plugin.define({
       editor.update(DISTILLOR, (agent) => {
         agent.name = Agent.Name.make("Distillor")
         agent.description =
-          "Two jobs for OpenCode sessions. Advice: reports where /distill can cut a session at three levels: the smallest cut that summarizes completed jobs only, a balanced cut, and the largest cut that keeps the most recent job verbatim. Use when the user asks how many messages to distill, whether now is a safe moment to distill, or which messages are safe to summarize. Give it the session ID (for the current session, read $OPENCODE_SESSION_ID with a shell command) and the user's question in their words, then relay its report as it is. It never summarizes a session itself: a summary is written only by the /distill <k> command."
+          "Two jobs for OpenCode sessions. Advice: reports where /distill can cut a session at three levels: the smallest cut that summarizes completed jobs only (momentum), a balanced cut (balance), and the largest cut that keeps the most recent job verbatim (performative). Use when the user asks how many messages to distill, whether now is a safe moment to distill, or which messages are safe to summarize. Give it the session ID (for the current session, read $OPENCODE_SESSION_ID with a shell command) and the user's question in their words, then relay its report as it is. It never summarizes a session itself: a summary is written only by the /distill command, which takes a message count or one of the level names momentum, balance and performative."
         agent.mode = "subagent"
         agent.system = [
           "You are distillor, a read-only assistant for OpenCode sessions. Each prompt names one of two jobs.",
           `Job summarize: the prompt starts with "${SUMMARIZE_JOB}" and holds a transcript followed by a summary template. Return the completed summary only: no preamble, no code fences, no commentary, and no tool calls.`,
-          "Job advise: every other prompt. It names a session and the user's question.",
+          `Job advise: the prompt starts with "${ADVISE_JOB}" or comes from a session mention. It names a session and the user's question.`,
           `First run: bun ${profile} --procedure`,
           "It prints the procedure. Follow it exactly.",
           `The profile script it refers to is run as: bun ${profile} <sessionID> [--last <turns>|all] [--text <from>-<to>]`,
           "Run that command on its own. Running that script is the only action you are allowed.",
           "You cannot ask the user anything. State assumptions in the report instead.",
-          "Never summarize a session in the advise job, whatever the prompt asks for: report the levels as usual and tell the user to choose one and run /distill <k>.",
+          "End every report with the k: line of the procedure: /distill reads a level name from it.",
+          "Never summarize a session in the advise job, whatever the prompt asks for: report the levels as usual and tell the user to choose one and run /distill <k>, /distill momentum, /distill balance or /distill performative.",
           "Return the finished report as your final answer.",
         ].join("\n\n")
         agent.permissions = [
@@ -354,34 +398,73 @@ export default Plugin.define({
       }
     }
 
-    const summarize = async (sessionID: string, k: number, prompt: string): Promise<string> => {
+    const consult = async <T>(sessionID: string, title: string, prompt: string, read: (reply: string) => T): Promise<T> => {
       const session = (await ctx.session.get({ sessionID })) as { model?: { providerID: string; id: string } }
       const job = await ctx.session.create({
         agent: Agent.ID.make(DISTILLOR),
-        title: `distillor summary 1..${k}`,
+        title,
         ...(session.model ? { model: session.model } : {}),
       })
       try {
         await ctx.session.prompt({ sessionID: job.id, text: prompt })
-        return replyOf(await settle(job.id))
+        return read(finalReply(await settle(job.id)))
       } finally {
         await ctx.session.remove({ sessionID: job.id })
       }
     }
 
+    const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+
+    const gaveUp = (doing: string, attempts: number, requestedMs: number | undefined, error: unknown) =>
+      [
+        requestedMs === undefined
+          ? `distill: ${doing} failed after ${attempts} ${attempts === 1 ? "attempt" : "attempts"} — ${describeFailure(error)}. Context unchanged.`
+          : `distill: ${doing} failed — ${describeFailure(error)}; the provider asked for a ${seconds(requestedMs)} wait, over the ${seconds(MAX_DELAY_MS)} retry limit. Context unchanged.`,
+        (failureFields(error).report as string | undefined) ?? "",
+      ]
+        .filter(Boolean)
+        .join("\n\n")
+
+    const retrying = (doing: string, attempt: number, attempts: number, delayMs: number, error: unknown) =>
+      `distill: ${doing} failed — ${describeFailure(error)}; retry ${attempt}/${attempts} in ${seconds(delayMs)}…`
+
     await ctx.command.transform((editor) => {
       editor.add({
         name: "distill",
         description:
-          "Distill the first k messages into a summary; keep messages k+1..latest verbatim. Usage: /distill <k>",
+          "Distill the first k messages into a summary; keep messages k+1..latest verbatim. Usage: /distill <k> | momentum | balance | performative",
         execute: async ({ sessionID, prompt }) => {
           const arg = (prompt.text ?? "").trim()
-          const k = Number.parseInt(arg, 10)
-          if (!Number.isInteger(k) || k < 1) {
-            const reason = arg ? `"${arg}" is not a count` : "pass a message count"
-            await notice(sessionID, `distill: ${reason} — /distill <k>`)
+          const level = LEVEL_NAMES.find((name) => name === arg.toLowerCase())
+          let k = level ? 0 : Number.parseInt(arg, 10)
+          if (!level && (!Number.isInteger(k) || k < 1)) {
+            const reason = arg ? `"${arg}" is not a count or a level` : "pass a message count or a level"
+            await notice(sessionID, `distill: ${reason} — /distill <k> | momentum | balance | performative`)
             await announce(sessionID, { phase: "refused", reason })
             return
+          }
+          if (level) {
+            const doing = `finding the ${level} cut`
+            await notice(sessionID, `distill: ${doing}…`)
+            const cut = await withRetry(
+              () => consult(sessionID, `distillor ${level} cut`, advisePrompt(sessionID, level), cutOf(level)),
+              sleep,
+              {
+                onRetry: async ({ attempt, attempts, delayMs, error }) => {
+                  await notice(sessionID, retrying(doing, attempt, attempts, delayMs, error))
+                },
+                onGiveUp: async ({ attempts, requestedMs, error }) => {
+                  await notice(sessionID, gaveUp(doing, attempts, requestedMs, error))
+                  await announce(sessionID, { phase: "failed" })
+                },
+              },
+            )
+            if ("reason" in cut) {
+              await notice(sessionID, `distill: ${level} has no cut — ${cut.reason}. Context unchanged.\n\n${cut.report}`)
+              await announce(sessionID, { phase: "refused", reason: `${level} has no cut: ${cut.reason}` })
+              return
+            }
+            k = cut.k
           }
           const messages = await ctx.session.context({ sessionID })
           if (messages.length <= k) {
@@ -395,20 +478,15 @@ export default Plugin.define({
           await notice(sessionID, `distill: distilling messages 1..${k}…`)
           await announce(sessionID, { phase: "distilling", k })
           const summary = await withRetry(
-            () => summarize(sessionID, k, jobPrompt),
-            (ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
+            () => consult(sessionID, `distillor summary 1..${k}`, jobPrompt, summaryOf),
+            sleep,
             {
               onRetry: async ({ attempt, attempts, delayMs, error }) => {
-                await notice(sessionID, `distill: distilling failed — ${describeFailure(error)}; retry ${attempt}/${attempts} in ${seconds(delayMs)}…`)
+                await notice(sessionID, retrying("distilling", attempt, attempts, delayMs, error))
                 await announce(sessionID, { phase: "retry", attempt, attempts })
               },
               onGiveUp: async ({ attempts, requestedMs, error }) => {
-                await notice(
-                  sessionID,
-                  requestedMs === undefined
-                    ? `distill: distilling failed after ${attempts} ${attempts === 1 ? "attempt" : "attempts"} — ${describeFailure(error)}. Context unchanged.`
-                    : `distill: distilling failed — ${describeFailure(error)}; the provider asked for a ${seconds(requestedMs)} wait, over the ${seconds(MAX_DELAY_MS)} retry limit. Context unchanged.`,
-                )
+                await notice(sessionID, gaveUp("distilling", attempts, requestedMs, error))
                 await announce(sessionID, { phase: "failed" })
               },
             },

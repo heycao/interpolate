@@ -19,6 +19,18 @@ const FAIR_USAGE =
 const DISTILLING = "distill: distilling messages 1..2…"
 const DISTILLED = "distill: distilled messages 1..2 of 4; messages 3..4 stay verbatim."
 const SUMMARY = "## Objective\n- SUMMARY BODY"
+const FINDING = "distill: finding the momentum cut…"
+const LEVELS_REPORT = [
+  "distill levels — session ses_test (4 messages, ~40 tok)",
+  "already distilled: none",
+  "",
+  "  level 1 · momentum        k = 2   end of job 1   saves ~8 tok/request",
+  "  level 2 · balance        k = 3   end of job 2   saves ~15 tok/request",
+  "  level 3 · performative   k = 3   last message before job 3   saves ~15 tok/request",
+  "",
+  "Choose one and run: /distill <k>",
+  "k: momentum=2 balance=3 performative=3",
+].join("\n")
 
 function assistant(id: string, toolCalls = 0): Message[] {
   return [
@@ -250,8 +262,126 @@ describe("/distill command", () => {
     await h.execute()({ sessionID: SESSION, prompt: { text: "soon" } })
     expect(h.jobs).toHaveLength(0)
     expect(h.synthetics[0]!.resume).toBe(false)
-    expect(h.synthetics[0]!.text).toContain('"soon" is not a count')
-    expect(h.emitted).toEqual([["changed", { sessionID: SESSION, status: { phase: "refused", reason: '"soon" is not a count' } }]])
+    expect(h.synthetics[0]!.text).toContain('"soon" is not a count or a level')
+    expect(h.emitted).toEqual([["changed", { sessionID: SESSION, status: { phase: "refused", reason: '"soon" is not a count or a level' } }]])
+  })
+})
+
+describe("/distill level names", () => {
+  test("asks distillor for the levels, then distills up to that level without touching the status line in between", async () => {
+    const h = harness({ rows, replies: [answer(LEVELS_REPORT)] })
+    await plugin.setup(h.ctx)
+    await h.execute()({ sessionID: SESSION, prompt: { text: "momentum" } })
+    expect(h.jobs.map((job) => job.title)).toEqual(["distillor momentum cut", "distillor summary 1..2"])
+    expect(h.sent[0]!.text.startsWith("DISTILLOR JOB: advise\nSession: ses_test\n")).toBe(true)
+    expect(h.sent[0]!.text).toContain("/distill momentum")
+    expect(h.sent[1]!.text.startsWith("DISTILLOR JOB: summarize\n")).toBe(true)
+    expect(h.storage[ENTRY_KEY]).toEqual({ k: 2, ids: ["u1", "a1"], summary: SUMMARY })
+    expect(h.synthetics.map((notice) => notice.text)).toEqual([FINDING, DISTILLING, DISTILLED])
+    expect(h.emitted.map(([, data]) => (data as { status: Status }).status)).toEqual([
+      { phase: "distilling", k: 2 },
+      { phase: "distilled", k: 2 },
+    ])
+    expect(h.removed).toEqual(h.jobs.map((job) => job.id))
+  })
+
+  test("reads the k: line first and the level line when the k: line is missing", async () => {
+    const conflicting = LEVELS_REPORT.replace("level 1 · momentum        k = 2", "level 1 · momentum        k = 3")
+    const first = harness({ rows, replies: [answer(conflicting)] })
+    await plugin.setup(first.ctx)
+    await first.execute()({ sessionID: SESSION, prompt: { text: "momentum" } })
+    expect(first.storage[ENTRY_KEY]).toMatchObject({ k: 2 })
+
+    const prose = LEVELS_REPORT.replace("k: momentum=2 balance=3 performative=3", "").replace("k = 3   end of job 2", "k = 2   end of job 2   (next end, k = 3)")
+    const second = harness({ rows, replies: [answer(prose)] })
+    await plugin.setup(second.ctx)
+    await second.execute()({ sessionID: SESSION, prompt: { text: "balance" } })
+    expect(second.storage[ENTRY_KEY]).toMatchObject({ k: 2 })
+    expect(second.jobs.map((job) => job.title)).toEqual(["distillor balance cut", "distillor summary 1..2"])
+  })
+
+  test("accepts a level name in any letter case", async () => {
+    const h = harness({ rows, replies: [answer(LEVELS_REPORT)] })
+    await plugin.setup(h.ctx)
+    await h.execute()({ sessionID: SESSION, prompt: { text: "PERFORMATIVE" } })
+    expect(h.jobs.map((job) => job.title)).toEqual(["distillor performative cut", "distillor summary 1..3"])
+    expect(h.storage[ENTRY_KEY]).toMatchObject({ k: 3 })
+  })
+
+  test("refuses with the whole report when the level has no cut", async () => {
+    const noCut = LEVELS_REPORT.replace("level 1 · momentum        k = 2   end of job 1   saves ~8 tok/request", "level 1 · momentum        no cut: the first job after messages 1..1 is unfinished").replace("k: momentum=2", "k: momentum=-")
+    const h = harness({ rows, replies: [answer(noCut)] })
+    await plugin.setup(h.ctx)
+    await h.execute()({ sessionID: SESSION, prompt: { text: "momentum" } })
+    expect(h.sent).toHaveLength(1)
+    expect(h.storage[ENTRY_KEY]).toBeUndefined()
+    expect(h.synthetics.map((notice) => notice.text)).toEqual([
+      FINDING,
+      "distill: momentum has no cut — the first job after messages 1..1 is unfinished. Context unchanged.\n\n" + noCut,
+    ])
+    expect(await h.status(SESSION)).toEqual({ status: { phase: "refused", reason: "momentum has no cut: the first job after messages 1..1 is unfinished" } })
+    expect(h.removed).toEqual([h.jobs[0]!.id])
+  })
+
+  test("takes the reason from the report when no level has a cut", async () => {
+    const none = ["no cut at any level yet — session ses_test (6 messages)", "  the only job after messages 1..3 is still open", "  k = 6 becomes available when that job is no longer running", "k: momentum=- balance=- performative=-"].join("\n")
+    const h = harness({ rows, replies: [answer(none)] })
+    await plugin.setup(h.ctx)
+    await h.execute()({ sessionID: SESSION, prompt: { text: "balance" } })
+    expect(h.synthetics[1]!.text).toBe(
+      "distill: balance has no cut — the only job after messages 1..3 is still open k = 6 becomes available when that job is no longer running. Context unchanged.\n\n" + none,
+    )
+    expect(await h.status(SESSION)).toEqual({
+      status: { phase: "refused", reason: "balance has no cut: the only job after messages 1..3 is still open k = 6 becomes available when that job is no longer running" },
+    })
+  })
+
+  test("joins the indented continuation of a level's reason", async () => {
+    const wrapped = [
+      "distill levels — session ses_test (6 messages)",
+      "  level 1 · momentum   no cut: k = 3 (end of job 1) saves ~-1,281 tok/request.",
+      "                          The whole context is ~38 tok.",
+      "  level 2 · balance    no cut: the only job end at or before the bound is",
+      "                          msg 3, the same k as level 1.",
+      "  level 3 · performative   no cut: bound is msg 4.",
+    ].join("\n")
+    const h = harness({ rows, replies: [answer(wrapped)] })
+    await plugin.setup(h.ctx)
+    await h.execute()({ sessionID: SESSION, prompt: { text: "balance" } })
+    expect(await h.status(SESSION)).toEqual({
+      status: { phase: "refused", reason: "balance has no cut: the only job end at or before the bound is msg 3, the same k as level 1." },
+    })
+  })
+
+  test("retries an unreadable report once, then fails with that report in the notice", async () => {
+    const h = harness({ rows, replies: [answer("No levels here."), answer("Still none.")] })
+    await plugin.setup(h.ctx)
+    await expect(h.execute()({ sessionID: SESSION, prompt: { text: "momentum" } })).rejects.toThrow("the report has no k for level 1 (momentum)")
+    expect(h.sent).toHaveLength(2)
+    expect(h.synthetics.map((notice) => notice.text)).toEqual([
+      FINDING,
+      "distill: finding the momentum cut failed — unusable report: the report has no k for level 1 (momentum); retry 2/2 in 2s…",
+      "distill: finding the momentum cut failed after 2 attempts — unusable report: the report has no k for level 1 (momentum). Context unchanged.\n\nStill none.",
+    ])
+    expect(await h.status(SESSION)).toEqual({ status: { phase: "failed" } })
+    expect(h.removed).toEqual(h.jobs.map((job) => job.id))
+  }, 10_000)
+
+  test("retries a failed advice job and still distills", async () => {
+    const h = harness({ rows, replies: [rateLimit(NETWORK_FAILURE, { "retry-after": "0" }), answer(LEVELS_REPORT)] })
+    await plugin.setup(h.ctx)
+    await h.execute()({ sessionID: SESSION, prompt: { text: "momentum" } })
+    expect(h.synthetics.map((notice) => notice.text)).toEqual([
+      FINDING,
+      `distill: finding the momentum cut failed — provider.rate-limit (HTTP 429): ${NETWORK_FAILURE}; retry 2/4 in 0s…`,
+      DISTILLING,
+      DISTILLED,
+    ])
+    expect(h.emitted.map(([, data]) => (data as { status: Status }).status)).toEqual([
+      { phase: "distilling", k: 2 },
+      { phase: "distilled", k: 2 },
+    ])
+    expect(h.storage[ENTRY_KEY]).toMatchObject({ k: 2 })
   })
 })
 
@@ -503,9 +633,12 @@ describe("distillor subagent", () => {
     expect(distillor.system).toContain("distillor/profile.ts")
     expect(distillor.system).not.toContain("procedure.md")
     expect(distillor.system).toContain("DISTILLOR JOB: summarize")
+    expect(distillor.system).toContain("DISTILLOR JOB: advise")
+    expect(distillor.system).toContain("/distill momentum")
+    expect(distillor.system).toContain("k: line")
     expect(distillor.system).toContain("Never summarize a session in the advise job")
     expect(distillor.system).toContain("/distill <k>")
-    expect(distillor.description).toContain("/distill <k> command")
+    expect(distillor.description).toContain("momentum, balance and performative")
   })
 })
 
@@ -554,10 +687,10 @@ describe("status rpc", () => {
     const h = harness({ rows })
     await plugin.setup(h.ctx)
     await h.execute()({ sessionID: SESSION, prompt: { text: "soon" } })
-    expect(phases(h)).toEqual([{ phase: "refused", reason: '"soon" is not a count' }])
+    expect(phases(h)).toEqual([{ phase: "refused", reason: '"soon" is not a count or a level' }])
     await h.execute()({ sessionID: SESSION, prompt: { text: "4" } })
     expect(phases(h)).toEqual([
-      { phase: "refused", reason: '"soon" is not a count' },
+      { phase: "refused", reason: '"soon" is not a count or a level' },
       { phase: "refused", reason: "nothing to distill: session has 4 messages" },
     ])
     expect(h.synthetics).toHaveLength(2)
