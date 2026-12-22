@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { group, weight, type Message } from "../advisor/profile.ts"
+import { group, weight, type Message } from "../distillor/profile.ts"
 
 const assistant = (id: string, content: Message["content"], finish: string): Message => ({ id, type: "assistant", content, finish })
 const user = (id: string, text: string, created = 0): Message => ({ id, type: "user", text, time: { created } })

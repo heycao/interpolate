@@ -56,35 +56,46 @@ type Entry = { k: number; ids: string[]; summary: string }
 type LegacyEntry = { k: number; summary: string }
 type StoredEntry = Entry | LegacyEntry
 
-const RETRYABLE_REASONS = new Set(["rate_limit", "overloaded", "provider"])
+const DISTILLOR = "distillor"
+const SUMMARIZE_JOB = "DISTILLOR JOB: summarize"
+const SUMMARY_HEADING = "## Objective"
+const FENCE = /^```[^\n]*\n([\s\S]*?)\n```$/
+const FAIR_USAGE = "Fair Usage Policy"
+const TRANSIENT = new Set(["rate_limit", "overloaded", "provider", "transport", "unusable"])
 const MAX_ATTEMPTS = 4
+const MAX_UNUSABLE_ATTEMPTS = 2
 const BASE_DELAY_MS = 2_000
 const MAX_DELAY_MS = 30_000
-const MAX_FAILURE_CHARS = 200
+const DISTILLOR_LIMIT_MINUTES = 10
 
-type RetryPlan = { delayMs: number } | { requestedMs: number }
+type RetryPlan = { delayMs: number; attempts: number } | { requestedMs: number }
 type RetryHooks = {
-  onRetry: (info: { attempt: number; delayMs: number; error: unknown }) => Promise<unknown>
+  onRetry: (info: { attempt: number; attempts: number; delayMs: number; error: unknown }) => Promise<unknown>
   onGiveUp: (info: { attempts: number; requestedMs?: number; error: unknown }) => Promise<unknown>
 }
 
-const failureFields = (error: unknown): { reason?: unknown; status?: unknown; retryAfterMs?: unknown; message?: unknown } =>
-  typeof error === "object" && error !== null ? (error as Record<string, unknown>) : {}
+type FailureFields = { label?: unknown; reason?: unknown; status?: unknown; retryAfterMs?: unknown; message?: unknown }
+
+const failureFields = (error: unknown): FailureFields =>
+  typeof error === "object" && error !== null ? (error as FailureFields) : {}
 
 const planRetry = (error: unknown, attempt: number): RetryPlan | undefined => {
-  const { reason, retryAfterMs } = failureFields(error)
-  if (typeof reason !== "string" || !RETRYABLE_REASONS.has(reason)) return undefined
+  const { reason, status, retryAfterMs, message } = failureFields(error)
+  const attempts = reason === "unusable" ? MAX_UNUSABLE_ATTEMPTS : MAX_ATTEMPTS
+  const transient = (typeof reason === "string" && TRANSIENT.has(reason)) || (typeof status === "number" && status >= 500)
+  if (!transient || attempt >= attempts) return undefined
+  if (typeof message === "string" && message.includes(FAIR_USAGE)) return undefined
   if (typeof retryAfterMs === "number" && Number.isFinite(retryAfterMs)) {
-    return retryAfterMs <= MAX_DELAY_MS ? { delayMs: retryAfterMs } : { requestedMs: retryAfterMs }
+    return retryAfterMs <= MAX_DELAY_MS ? { delayMs: retryAfterMs, attempts } : { requestedMs: retryAfterMs }
   }
-  return { delayMs: Math.min(BASE_DELAY_MS * 2 ** (attempt - 1), MAX_DELAY_MS) }
+  return { delayMs: Math.min(BASE_DELAY_MS * 2 ** (attempt - 1), MAX_DELAY_MS), attempts }
 }
 
 const describeFailure = (error: unknown): string => {
-  const { reason, status, message } = failureFields(error)
-  const cause = typeof reason === "string" ? reason : "unknown error"
+  const { label, reason, status, message } = failureFields(error)
+  const cause = typeof label === "string" ? label : typeof reason === "string" ? reason : "unknown error"
   const detail = typeof status === "number" ? ` (HTTP ${status})` : ""
-  const text = typeof message === "string" && message.trim() ? `: ${message.trim().slice(0, MAX_FAILURE_CHARS)}` : ""
+  const text = typeof message === "string" && message.trim() ? `: ${message.trim()}` : ""
   return `${cause}${detail}${text}`
 }
 
@@ -99,12 +110,12 @@ export const withRetry = async <T>(
     try {
       return await run()
     } catch (error) {
-      const plan = attempt < MAX_ATTEMPTS ? planRetry(error, attempt) : undefined
+      const plan = planRetry(error, attempt)
       if (!plan || "requestedMs" in plan) {
         await hooks.onGiveUp({ attempts: attempt, requestedMs: plan && "requestedMs" in plan ? plan.requestedMs : undefined, error })
         throw error
       }
-      await hooks.onRetry({ attempt: attempt + 1, delayMs: plan.delayMs, error })
+      await hooks.onRetry({ attempt: attempt + 1, attempts: plan.attempts, delayMs: plan.delayMs, error })
       await sleep(plan.delayMs)
     }
   }
@@ -138,6 +149,67 @@ function extractText(record: { content?: unknown; text?: string }): string {
       .join("\n")
   }
   return ""
+}
+
+const failure = (label: string, reason: string, message: string, extra: { status?: number; retryAfterMs?: number } = {}) =>
+  Object.assign(new Error(message), { label, reason, ...extra })
+
+const retryAfterMs = (headers: unknown): number | undefined => {
+  const value = (headers as Record<string, unknown> | undefined)?.["retry-after"]
+  const seconds = Number(value)
+  return value !== undefined && Number.isFinite(seconds) ? seconds * 1_000 : undefined
+}
+
+const providerFailure = (error: unknown): Error => {
+  const record = (typeof error === "object" && error !== null ? error : {}) as {
+    type?: unknown
+    status?: unknown
+    message?: unknown
+    retryAfterMs?: unknown
+    response?: { headers?: unknown }
+  }
+  const type = typeof record.type === "string" ? record.type : "error"
+  const wait = typeof record.retryAfterMs === "number" ? record.retryAfterMs : retryAfterMs(record.response?.headers)
+  return failure(type, type.replace(/^provider\./, "").replaceAll("-", "_"), typeof record.message === "string" ? record.message : "the provider request failed", {
+    ...(typeof record.status === "number" ? { status: record.status } : {}),
+    ...(wait !== undefined ? { retryAfterMs: wait } : {}),
+  })
+}
+
+const within = <T>(pending: Promise<T>, limitMs: number, expired: () => Error): Promise<T> =>
+  new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(expired()), limitMs)
+    pending.then(
+      (value) => {
+        clearTimeout(timer)
+        resolve(value)
+      },
+      (error) => {
+        clearTimeout(timer)
+        reject(error)
+      },
+    )
+  })
+
+const unfence = (text: string) => FENCE.exec(text.trim())?.[1] ?? text.trim()
+
+type Reply = { type?: string; text?: string; content?: unknown; error?: unknown; outcome?: string }
+
+function replyOf(messages: ReadonlyArray<unknown>): string {
+  const rows = messages as Reply[]
+  const answer = rows.findLast((row) => row.type === "assistant")
+  const end = rows.findLast((row) => row.type === "idle")
+  if (answer?.error) throw providerFailure(answer.error)
+  if (!answer) throw end?.error ? providerFailure(end.error) : failure("no reply", "no_reply", "the summarizer returned no reply")
+  if (end?.outcome && end.outcome !== "succeeded") throw failure("interrupted", "interrupted", "the summarizer stopped before it finished")
+  const text = unfence(extractText(answer))
+  if (!text) throw failure("unusable reply", "unusable", "the reply has no text")
+  if (!text.includes(SUMMARY_HEADING)) throw failure("unusable reply", "unusable", `the reply has no "${SUMMARY_HEADING}" heading`)
+  return text
+}
+
+function summarizePrompt(transcript: string, template: string): string {
+  return [SUMMARIZE_JOB, "Return the completed summary only: no preamble, no code fences, no commentary, no tool calls.", "", transcript, "", template].join("\n")
 }
 
 function extractBuiltinPrompt(storage: {
@@ -242,22 +314,24 @@ export default Plugin.define({
       })()
     })
 
-    const advisor = new URL("./advisor/", import.meta.url)
-    const profile = fileURLToPath(new URL("profile.ts", advisor))
+    const distillor = new URL("./distillor/", import.meta.url)
+    const profile = fileURLToPath(new URL("profile.ts", distillor))
     await ctx.agent.transform((editor) => {
-      editor.update("distill-advisor", (agent) => {
-        agent.name = Agent.Name.make("Distill Advisor")
+      editor.update(DISTILLOR, (agent) => {
+        agent.name = Agent.Name.make("Distillor")
         agent.description =
-          "Reports where /distill can cut a session at three levels: the smallest cut that summarizes completed jobs only, a balanced cut, and the largest cut that keeps the most recent job verbatim. Use when the user asks how many messages to distill, whether now is a safe moment to distill, or which messages are safe to summarize. Give it the session ID (for the current session, read $OPENCODE_SESSION_ID with a shell command) and the user's question in their words, then relay its report as it is."
+          "Two jobs for OpenCode sessions. Advice: reports where /distill can cut a session at three levels: the smallest cut that summarizes completed jobs only, a balanced cut, and the largest cut that keeps the most recent job verbatim. Use when the user asks how many messages to distill, whether now is a safe moment to distill, or which messages are safe to summarize. Give it the session ID (for the current session, read $OPENCODE_SESSION_ID with a shell command) and the user's question in their words, then relay its report as it is. It never summarizes a session itself: a summary is written only by the /distill <k> command."
         agent.mode = "subagent"
         agent.system = [
-          "You are distill-advisor, a read-only advisor for OpenCode sessions.",
-          "The prompt names a session and the user's question.",
+          "You are distillor, a read-only assistant for OpenCode sessions. Each prompt names one of two jobs.",
+          `Job summarize: the prompt starts with "${SUMMARIZE_JOB}" and holds a transcript followed by a summary template. Return the completed summary only: no preamble, no code fences, no commentary, and no tool calls.`,
+          "Job advise: every other prompt. It names a session and the user's question.",
           `First run: bun ${profile} --procedure`,
           "It prints the procedure. Follow it exactly.",
           `The profile script it refers to is run as: bun ${profile} <sessionID> [--last <turns>|all] [--text <from>-<to>]`,
           "Run that command on its own. Running that script is the only action you are allowed.",
           "You cannot ask the user anything. State assumptions in the report instead.",
+          "Never summarize a session in the advise job, whatever the prompt asks for: report the levels as usual and tell the user to choose one and run /distill <k>.",
           "Return the finished report as your final answer.",
         ].join("\n\n")
         agent.permissions = [
@@ -267,6 +341,33 @@ export default Plugin.define({
         ]
       })
     })
+
+    const settle = async (sessionID: string): Promise<ReadonlyArray<unknown>> => {
+      const expired = () => failure("timeout", "timeout", `the summarizer did not finish within ${DISTILLOR_LIMIT_MINUTES} minutes`)
+      const deadline = Date.now() + DISTILLOR_LIMIT_MINUTES * 60_000
+      for (;;) {
+        const remaining = deadline - Date.now()
+        if (remaining <= 0) throw expired()
+        await within(ctx.session.wait({ sessionID }), remaining, expired)
+        const messages = await ctx.session.context({ sessionID })
+        if ((messages as Reply[]).some((row) => row.type === "assistant" || row.type === "idle")) return messages
+      }
+    }
+
+    const summarize = async (sessionID: string, k: number, prompt: string): Promise<string> => {
+      const session = (await ctx.session.get({ sessionID })) as { model?: { providerID: string; id: string } }
+      const job = await ctx.session.create({
+        agent: Agent.ID.make(DISTILLOR),
+        title: `distillor summary 1..${k}`,
+        ...(session.model ? { model: session.model } : {}),
+      })
+      try {
+        await ctx.session.prompt({ sessionID: job.id, text: prompt })
+        return replyOf(await settle(job.id))
+      } finally {
+        await ctx.session.remove({ sessionID: job.id })
+      }
+    }
 
     await ctx.command.transform((editor) => {
       editor.add({
@@ -290,21 +391,16 @@ export default Plugin.define({
             return
           }
           const head = messages.slice(0, k)
-          const transcript = serialize(head as ReadonlyArray<unknown>)
-          const summaryPrompt = `${transcript}\n\n${await extractBuiltinPrompt(ctx.storage)}`
-          const sessionModel = (await ctx.session.get({ sessionID }) as { model?: { providerID: string; id: string } }).model
+          const jobPrompt = summarizePrompt(serialize(head as ReadonlyArray<unknown>), await extractBuiltinPrompt(ctx.storage))
           await notice(sessionID, `distill: distilling messages 1..${k}…`)
           await announce(sessionID, { phase: "distilling", k })
-          const { text } = await withRetry(
-            () => ctx.experimental.generate.text({ prompt: summaryPrompt, model: sessionModel }),
+          const summary = await withRetry(
+            () => summarize(sessionID, k, jobPrompt),
             (ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
             {
-              onRetry: async ({ attempt, delayMs, error }) => {
-                await notice(
-                  sessionID,
-                  `distill: distilling failed — ${describeFailure(error)}; retry ${attempt}/${MAX_ATTEMPTS} in ${seconds(delayMs)}…`,
-                )
-                await announce(sessionID, { phase: "retry", attempt, attempts: MAX_ATTEMPTS })
+              onRetry: async ({ attempt, attempts, delayMs, error }) => {
+                await notice(sessionID, `distill: distilling failed — ${describeFailure(error)}; retry ${attempt}/${attempts} in ${seconds(delayMs)}…`)
+                await announce(sessionID, { phase: "retry", attempt, attempts })
               },
               onGiveUp: async ({ attempts, requestedMs, error }) => {
                 await notice(
@@ -317,7 +413,7 @@ export default Plugin.define({
               },
             },
           )
-          const entry: Entry = { k, ids: head.map((message) => message.id), summary: text }
+          const entry: Entry = { k, ids: head.map((message) => message.id), summary }
           memory.set(sessionID, entry)
           await ctx.storage.set(key(sessionID), entry)
           await notice(

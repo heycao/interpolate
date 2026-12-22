@@ -1,6 +1,6 @@
 {
   "name": "distill",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "description": "OpenCode plugin: /distill <k> distills the first k messages into a summary, keeps the rest verbatim",
   "exports": {
@@ -13,7 +13,7 @@
     "rpc.ts",
     "status.ts",
     "tui.ts",
-    "advisor"
+    "distillor"
   ],
   "scripts": {
     "typecheck": "tsc --noEmit"

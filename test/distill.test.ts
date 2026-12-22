@@ -4,14 +4,21 @@ import { ALERTING, formatStatus, parseChange, parseReply, parseStatus, type Stat
 
 type Message = { id?: string; role: "user" | "assistant" | "tool" | "system"; content: Array<Record<string, unknown>> }
 type ContextEvent = { sessionID: string; messages: Message[] }
-type Row = { id: string; type: string; text?: string; content?: Array<Record<string, unknown>> }
+type Row = { id: string; type: string; finish?: string; text?: string; content?: Array<Record<string, unknown>>; error?: Record<string, unknown>; outcome?: string }
 type Notice = { sessionID: string; text: string; resume?: boolean | null }
 type Execute = (args: { sessionID: string; prompt: { text?: string } }) => Promise<void>
-type Outcome = { text: string } | Error
+type Job = { id: string; agent?: string; title?: string; model?: unknown; parentID?: unknown }
+type Sent = { sessionID: string; text: string }
 type RpcHandlers = { status: (input: unknown) => Promise<unknown> }
 
 const SESSION = "ses_test"
 const ENTRY_KEY = `distill:${SESSION}`
+const NETWORK_FAILURE = "Internal network failure, error id: 20261130175430a0a2856027b8402c, please try again later."
+const FAIR_USAGE =
+  "Your account's current usage pattern does not comply with the Fair Usage Policy, and your request frequency has been limited. For details, please refer to the Subscription Service Agreement. To restore access, please submit a request."
+const DISTILLING = "distill: distilling messages 1..2…"
+const DISTILLED = "distill: distilled messages 1..2 of 4; messages 3..4 stay verbatim."
+const SUMMARY = "## Objective\n- SUMMARY BODY"
 
 function assistant(id: string, toolCalls = 0): Message[] {
   return [
@@ -30,13 +37,26 @@ function providerError(reason: string, status: number, message: string, retryAft
   })
 }
 
-const NETWORK_FAILURE = "Internal network failure, error id: 20261130175430a0a2856027b8402c, please try again later."
+const answer = (text: string): Row[] => [
+  { id: "job-answer", type: "assistant", content: [{ type: "text", text }] },
+  { id: "job-idle", type: "idle", outcome: "succeeded" },
+]
 
-function harness(options: { stored?: Record<string, unknown>; rows?: Row[]; outcomes?: Outcome[] } = {}) {
+const failed = (type: string, message: string, extra: Record<string, unknown> = {}, answerContent?: Row["content"]): Row[] => [
+  { id: "job-answer", type: "assistant", finish: "error", content: answerContent ?? [], error: { type, message, ...extra } },
+  { id: "job-idle", type: "idle", outcome: "failed", error: { type, message, ...extra } },
+]
+
+const rateLimit = (message: string, headers?: Record<string, string>) =>
+  failed("provider.rate-limit", message, { status: 429, ...(headers ? { response: { headers } } : {}) })
+
+function harness(options: { stored?: Record<string, unknown>; rows?: Row[]; replies?: Row[][]; wait?: () => Promise<void> } = {}) {
   const storage: Record<string, unknown> = { ...options.stored }
   const synthetics: Notice[] = []
-  const generated: Array<{ prompt: string; model: unknown }> = []
-  const outcomes: Outcome[] = [...(options.outcomes ?? [])]
+  const jobs: Job[] = []
+  const sent: Sent[] = []
+  const removed: string[] = []
+  const replies: Row[][] = [...(options.replies ?? [])]
   let hook: ((event: ContextEvent) => Promise<void>) | undefined
   let execute: Execute | undefined
   const emitted: Array<[name: string, data: unknown]> = []
@@ -53,26 +73,30 @@ function harness(options: { stored?: Record<string, unknown>; rows?: Row[]; outc
       hook: async (name: string, fn: (event: ContextEvent) => Promise<void>) => {
         if (name === "context") hook = fn
       },
-      context: async () => options.rows ?? [],
+      context: async ({ sessionID }: { sessionID: string }) =>
+        sessionID === SESSION ? (options.rows ?? []) : (replies.shift() ?? answer(SUMMARY)),
       synthetic: async (input: Notice) => {
         synthetics.push(input)
         return {}
       },
       get: async () => ({ model: { providerID: "provider", id: "model" } }),
+      create: async (input: Omit<Job, "id">) => {
+        const job = { ...input, id: `ses_job_${jobs.length + 1}` }
+        jobs.push(job)
+        return job
+      },
+      prompt: async (input: Sent) => {
+        sent.push(input)
+        return {}
+      },
+      wait: options.wait ?? (async () => {}),
+      remove: async ({ sessionID }: { sessionID: string }) => {
+        removed.push(sessionID)
+      },
     },
     command: {
       transform: async (fn: (editor: { add: (command: { execute: Execute }) => void }) => void) =>
         fn({ add: (command) => void (execute = command.execute) }),
-    },
-    experimental: {
-      generate: {
-        text: async (input: { prompt: string; model: unknown }) => {
-          generated.push(input)
-          const next = outcomes.shift()
-          if (next instanceof Error) throw next
-          return next ?? { text: "SUMMARY BODY" }
-        },
-      },
     },
     rpc: {
       register: async (_definition: unknown, impl: RpcHandlers) => {
@@ -89,7 +113,9 @@ function harness(options: { stored?: Record<string, unknown>; rows?: Row[]; outc
     ctx: ctx as unknown as Parameters<typeof plugin.setup>[0],
     storage,
     synthetics,
-    generated,
+    jobs,
+    sent,
+    removed,
     emitted,
     agents,
     status: async (sessionID: string) => {
@@ -157,16 +183,28 @@ describe("context hook", () => {
 })
 
 describe("/distill command", () => {
-  test("stores id anchors and posts notices that do not wake the model or echo the summary", async () => {
+  test("runs distillor in a temporary top-level session, then removes it", async () => {
     const h = harness({ rows })
     await plugin.setup(h.ctx)
     await h.execute()({ sessionID: SESSION, prompt: { text: "2" } })
-    expect(h.generated[0]!.prompt).toContain("[1] user: first")
-    expect(h.generated[0]!.prompt).not.toContain("[3] user: second")
-    expect(h.storage[ENTRY_KEY]).toEqual({ k: 2, ids: ["u1", "a1"], summary: "SUMMARY BODY" })
+    expect(h.jobs).toHaveLength(1)
+    expect(h.jobs[0]).toMatchObject({ agent: "distillor", title: "distillor summary 1..2", model: { providerID: "provider", id: "model" } })
+    expect(h.jobs[0]!.parentID).toBeUndefined()
+    expect(h.sent.map((item) => item.sessionID)).toEqual([h.jobs[0]!.id])
+    expect(h.removed).toEqual([h.jobs[0]!.id])
+  })
+
+  test("marks the prompt as the summarize job and posts notices that do not wake the model or echo the summary", async () => {
+    const h = harness({ rows })
+    await plugin.setup(h.ctx)
+    await h.execute()({ sessionID: SESSION, prompt: { text: "2" } })
+    expect(h.sent[0]!.text.startsWith("DISTILLOR JOB: summarize\n")).toBe(true)
+    expect(h.sent[0]!.text).toContain("[1] user: first")
+    expect(h.sent[0]!.text).not.toContain("[3] user: second")
+    expect(h.storage[ENTRY_KEY]).toEqual({ k: 2, ids: ["u1", "a1"], summary: SUMMARY })
     expect(h.synthetics.map((notice) => notice.resume)).toEqual([false, false])
-    expect(h.synthetics[0]!.text).toBe("distill: distilling messages 1..2…")
-    expect(h.synthetics[1]!.text).toBe("distill: distilled messages 1..2 of 4; messages 3..4 stay verbatim.")
+    expect(h.synthetics[0]!.text).toBe(DISTILLING)
+    expect(h.synthetics[1]!.text).toBe(DISTILLED)
   })
 
   test("feeds the summarizer the answers and the user's words, never the agent's reasoning", async () => {
@@ -183,7 +221,7 @@ describe("/distill command", () => {
     })
     await plugin.setup(h.ctx)
     await h.execute()({ sessionID: SESSION, prompt: { text: "2" } })
-    const prompt = h.generated[0]!.prompt
+    const prompt = h.sent[0]!.text
     expect(prompt).toContain("[1] user: fix the login bug")
     expect(prompt).toContain("[2] assistant: Fixed in login.ts.")
     expect(prompt).not.toContain("THINKING ABOUT THE FIX")
@@ -194,15 +232,23 @@ describe("/distill command", () => {
     const h = harness({ rows: [{ id: "u1", type: "user", text: "first" }, { id: "a1", type: "assistant", content: [{ type: "text", text: long }] }, ...rows.slice(2)] })
     await plugin.setup(h.ctx)
     await h.execute()({ sessionID: SESSION, prompt: { text: "2" } })
-    expect(h.generated[0]!.prompt).toContain(`[2] assistant: ${long}`)
-    expect(h.generated[0]!.prompt).not.toContain("truncated")
+    expect(h.sent[0]!.text).toContain(`[2] assistant: ${long}`)
+    expect(h.sent[0]!.text).not.toContain("truncated")
   })
 
-  test("refuses k values that are not positive integers without generating", async () => {
+  test("stores a summary that comes back wrapped in code fences without the fences", async () => {
+    const h = harness({ rows, replies: [answer("```markdown\n## Objective\n- Ship the fix.\n```")] })
+    await plugin.setup(h.ctx)
+    await h.execute()({ sessionID: SESSION, prompt: { text: "2" } })
+    expect(h.storage[ENTRY_KEY]).toEqual({ k: 2, ids: ["u1", "a1"], summary: "## Objective\n- Ship the fix." })
+    expect(h.sent).toHaveLength(1)
+  })
+
+  test("refuses k values that are not positive integers without running distillor", async () => {
     const h = harness({ rows })
     await plugin.setup(h.ctx)
     await h.execute()({ sessionID: SESSION, prompt: { text: "soon" } })
-    expect(h.generated).toHaveLength(0)
+    expect(h.jobs).toHaveLength(0)
     expect(h.synthetics[0]!.resume).toBe(false)
     expect(h.synthetics[0]!.text).toContain('"soon" is not a count')
     expect(h.emitted).toEqual([["changed", { sessionID: SESSION, status: { phase: "refused", reason: '"soon" is not a count' } }]])
@@ -210,54 +256,120 @@ describe("/distill command", () => {
 })
 
 describe("/distill distillation retry", () => {
-  test("retries a transient provider failure and still stores the entry", async () => {
-    const h = harness({ rows, outcomes: [providerError("provider", 500, NETWORK_FAILURE, 0)] })
+  test("retries a rate limit and still stores the entry", async () => {
+    const h = harness({ rows, replies: [rateLimit(NETWORK_FAILURE, { "retry-after": "0" }), answer(SUMMARY)] })
     await plugin.setup(h.ctx)
     await h.execute()({ sessionID: SESSION, prompt: { text: "2" } })
-    expect(h.generated).toHaveLength(2)
-    expect(h.storage[ENTRY_KEY]).toEqual({ k: 2, ids: ["u1", "a1"], summary: "SUMMARY BODY" })
+    expect(h.sent).toHaveLength(2)
+    expect(h.jobs).toHaveLength(2)
+    expect(h.removed).toEqual(h.jobs.map((job) => job.id))
+    expect(h.storage[ENTRY_KEY]).toEqual({ k: 2, ids: ["u1", "a1"], summary: SUMMARY })
     expect(h.synthetics.map((notice) => notice.text)).toEqual([
-      "distill: distilling messages 1..2…",
-      `distill: distilling failed — provider (HTTP 500): ${NETWORK_FAILURE}; retry 2/4 in 0s…`,
-      "distill: distilled messages 1..2 of 4; messages 3..4 stay verbatim.",
+      DISTILLING,
+      `distill: distilling failed — provider.rate-limit (HTTP 429): ${NETWORK_FAILURE}; retry 2/4 in 0s…`,
+      DISTILLED,
     ])
     expect(h.synthetics.every((notice) => notice.resume === false)).toBe(true)
   })
 
   test("gives up after the last attempt, reports it, and leaves context unchanged", async () => {
-    const failure = providerError("provider", 500, NETWORK_FAILURE, 0)
-    const h = harness({ rows, outcomes: [failure, failure, failure, failure] })
+    const h = harness({ rows, replies: Array.from({ length: 4 }, () => rateLimit(NETWORK_FAILURE, { "retry-after": "0" })) })
     await plugin.setup(h.ctx)
-    await expect(h.execute()({ sessionID: SESSION, prompt: { text: "2" } })).rejects.toBe(failure)
-    expect(h.generated).toHaveLength(4)
+    await expect(h.execute()({ sessionID: SESSION, prompt: { text: "2" } })).rejects.toThrow(NETWORK_FAILURE)
+    expect(h.sent).toHaveLength(4)
     expect(h.storage[ENTRY_KEY]).toBeUndefined()
     const texts = h.synthetics.map((notice) => notice.text)
     expect(texts).toHaveLength(5)
     expect(texts[1]).toContain("retry 2/4")
     expect(texts[3]).toContain("retry 4/4")
-    expect(texts[4]).toBe(`distill: distilling failed after 4 attempts — provider (HTTP 500): ${NETWORK_FAILURE}. Context unchanged.`)
+    expect(texts[4]).toBe(`distill: distilling failed after 4 attempts — provider.rate-limit (HTTP 429): ${NETWORK_FAILURE}. Context unchanged.`)
   })
 
   test("does not retry a failure that cannot succeed on retry", async () => {
-    const failure = providerError("invalid_request", 400, "Prompt is too long")
-    const h = harness({ rows, outcomes: [failure] })
+    const h = harness({ rows, replies: [failed("provider.invalid-request", "Prompt is too long", { status: 400 })] })
     await plugin.setup(h.ctx)
-    await expect(h.execute()({ sessionID: SESSION, prompt: { text: "2" } })).rejects.toBe(failure)
-    expect(h.generated).toHaveLength(1)
+    await expect(h.execute()({ sessionID: SESSION, prompt: { text: "2" } })).rejects.toThrow("Prompt is too long")
+    expect(h.sent).toHaveLength(1)
     expect(h.synthetics[1]!.text).toBe(
-      "distill: distilling failed after 1 attempt — invalid_request (HTTP 400): Prompt is too long. Context unchanged.",
+      "distill: distilling failed after 1 attempt — provider.invalid-request (HTTP 400): Prompt is too long. Context unchanged.",
     )
   })
 
   test("does not wait when the provider asks for longer than the retry limit", async () => {
-    const failure = providerError("rate_limit", 429, "slow down", 60_000)
-    const h = harness({ rows, outcomes: [failure] })
+    const h = harness({ rows, replies: [rateLimit("slow down", { "retry-after": "60" })] })
     await plugin.setup(h.ctx)
-    await expect(h.execute()({ sessionID: SESSION, prompt: { text: "2" } })).rejects.toBe(failure)
-    expect(h.generated).toHaveLength(1)
+    await expect(h.execute()({ sessionID: SESSION, prompt: { text: "2" } })).rejects.toThrow("slow down")
+    expect(h.sent).toHaveLength(1)
     expect(h.synthetics[1]!.text).toBe(
-      "distill: distilling failed — rate_limit (HTTP 429): slow down; the provider asked for a 60s wait, over the 30s retry limit. Context unchanged.",
+      "distill: distilling failed — provider.rate-limit (HTTP 429): slow down; the provider asked for a 60s wait, over the 30s retry limit. Context unchanged.",
     )
+  })
+
+  test("gives up at once on a Fair Usage Policy rejection and reports the whole message", async () => {
+    const h = harness({ rows, replies: [rateLimit(FAIR_USAGE, { "retry-after": "0" })] })
+    await plugin.setup(h.ctx)
+    await expect(h.execute()({ sessionID: SESSION, prompt: { text: "2" } })).rejects.toThrow(FAIR_USAGE)
+    expect(h.sent).toHaveLength(1)
+    expect(h.removed).toEqual([h.jobs[0]!.id])
+    expect(h.synthetics[1]!.text).toBe(`distill: distilling failed after 1 attempt — provider.rate-limit (HTTP 429): ${FAIR_USAGE}. Context unchanged.`)
+  })
+
+  test("retries an unusable reply once, then gives up", async () => {
+    const h = harness({ rows, replies: [answer("Here is what happened."), answer("Still no heading.")] })
+    await plugin.setup(h.ctx)
+    await expect(h.execute()({ sessionID: SESSION, prompt: { text: "2" } })).rejects.toThrow('the reply has no "## Objective" heading')
+    expect(h.sent).toHaveLength(2)
+    expect(h.storage[ENTRY_KEY]).toBeUndefined()
+    expect(h.synthetics.map((notice) => notice.text)).toEqual([
+      DISTILLING,
+      'distill: distilling failed — unusable reply: the reply has no "## Objective" heading; retry 2/2 in 2s…',
+      'distill: distilling failed after 2 attempts — unusable reply: the reply has no "## Objective" heading. Context unchanged.',
+    ])
+  }, 10_000)
+
+  test("does not retry when the summarizer is interrupted", async () => {
+    const interrupted: Row[] = [
+      { id: "job-answer", type: "assistant", finish: "error", content: [{ type: "text", text: "## Objective" }], error: { type: "aborted", message: "Step interrupted" } },
+      { id: "job-idle", type: "idle", outcome: "interrupted" },
+    ]
+    const h = harness({ rows, replies: [interrupted] })
+    await plugin.setup(h.ctx)
+    await expect(h.execute()({ sessionID: SESSION, prompt: { text: "2" } })).rejects.toThrow("Step interrupted")
+    expect(h.sent).toHaveLength(1)
+    expect(h.storage[ENTRY_KEY]).toBeUndefined()
+    expect(h.synthetics[1]!.text).toBe("distill: distilling failed after 1 attempt — aborted: Step interrupted. Context unchanged.")
+  })
+
+  test("reports a summarizer session that failed before any reply", async () => {
+    const unrouted: Row[] = [{ id: "job-idle", type: "idle", outcome: "failed", error: { type: "provider.no-route", message: "Model unavailable: provider/model" } }]
+    const h = harness({ rows, replies: [unrouted] })
+    await plugin.setup(h.ctx)
+    await expect(h.execute()({ sessionID: SESSION, prompt: { text: "2" } })).rejects.toThrow("Model unavailable: provider/model")
+    expect(h.sent).toHaveLength(1)
+    expect(h.synthetics[1]!.text).toBe("distill: distilling failed after 1 attempt — provider.no-route: Model unavailable: provider/model. Context unchanged.")
+  })
+
+  test("removes the temporary session even when waiting fails", async () => {
+    const h = harness({ rows, wait: async () => Promise.reject(new Error("server gone")) })
+    await plugin.setup(h.ctx)
+    await expect(h.execute()({ sessionID: SESSION, prompt: { text: "2" } })).rejects.toThrow("server gone")
+    expect(h.removed).toEqual([h.jobs[0]!.id])
+    expect(h.synthetics[1]!.text).toBe("distill: distilling failed after 1 attempt — unknown error: server gone. Context unchanged.")
+  })
+
+  test("keeps waiting while the summarizer session has neither replied nor ended", async () => {
+    const h = harness({ rows })
+    const context = h.ctx.session.context.bind(h.ctx.session)
+    let reads = 0
+    h.ctx.session.context = (async (input: { sessionID: string }) => {
+      const rows = await context(input)
+      return input.sessionID !== SESSION && reads++ < 2 ? [{ id: "job-prompt", type: "user", text: "DISTILLOR JOB: summarize" }] : rows
+    }) as typeof h.ctx.session.context
+    await plugin.setup(h.ctx)
+    await h.execute()({ sessionID: SESSION, prompt: { text: "2" } })
+    expect(reads).toBe(3)
+    expect(h.storage[ENTRY_KEY]).toEqual({ k: 2, ids: ["u1", "a1"], summary: SUMMARY })
+    expect(h.removed).toEqual([h.jobs[0]!.id])
   })
 })
 
@@ -304,6 +416,41 @@ describe("withRetry", () => {
     expect(slept).toEqual([1_500, 1_500])
   })
 
+  test("retries a server error whatever its reason and caps an unusable reply at two attempts", async () => {
+    const { slept, sleep } = fakeSleep()
+    let serverErrors = 0
+    await withRetry(
+      async () => {
+        serverErrors += 1
+        if (serverErrors < 3) throw providerError("request", 503, "unavailable")
+        return "ok"
+      },
+      sleep,
+      { onRetry: async () => {}, onGiveUp: async () => {} },
+    )
+    expect(serverErrors).toBe(3)
+    expect(slept).toEqual([2_000, 4_000])
+
+    const unusable = Object.assign(new Error("no heading"), { label: "unusable reply", reason: "unusable" })
+    const givenUp: number[] = []
+    let replies = 0
+    await expect(
+      withRetry(
+        async () => {
+          replies += 1
+          throw unusable
+        },
+        sleep,
+        {
+          onRetry: async () => {},
+          onGiveUp: async ({ attempts }) => void givenUp.push(attempts),
+        },
+      ),
+    ).rejects.toBe(unusable)
+    expect(replies).toBe(2)
+    expect(givenUp).toEqual([2])
+  })
+
   test("rethrows the last error after the final attempt", async () => {
     const { slept, sleep } = fakeSleep()
     const failure = providerError("overloaded", 529, "overloaded")
@@ -340,20 +487,25 @@ describe("withRetry", () => {
   })
 })
 
-describe("distill-advisor subagent", () => {
-  test("is registered as a subagent that may only run the profile script", async () => {
+describe("distillor subagent", () => {
+  test("is registered as a subagent that advises, summarizes only on the job prompt, and may only run the profile script", async () => {
     const h = harness()
     await plugin.setup(h.ctx)
-    const advisor = h.agents["distill-advisor"]!
-    expect(advisor).toMatchObject({ name: "Distill Advisor", mode: "subagent" })
-    expect(advisor.permissions).toEqual([
+    const distillor = h.agents["distillor"]!
+    expect(distillor).toMatchObject({ name: "Distillor", mode: "subagent" })
+    expect(h.agents["distill-advisor"]).toBeUndefined()
+    expect(distillor.permissions).toEqual([
       { action: "*", resource: "*", effect: "deny" },
       { action: "external_directory", resource: "*", effect: "allow" },
-      { action: "shell", resource: expect.stringMatching(/^bun .*\/advisor\/profile\.ts \*$/), effect: "allow" },
+      { action: "shell", resource: expect.stringMatching(/^bun .*\/distillor\/profile\.ts \*$/), effect: "allow" },
     ])
-    expect(advisor.system).toContain("--procedure")
-    expect(advisor.system).toContain("advisor/profile.ts")
-    expect(advisor.system).not.toContain("procedure.md")
+    expect(distillor.system).toContain("--procedure")
+    expect(distillor.system).toContain("distillor/profile.ts")
+    expect(distillor.system).not.toContain("procedure.md")
+    expect(distillor.system).toContain("DISTILLOR JOB: summarize")
+    expect(distillor.system).toContain("Never summarize a session in the advise job")
+    expect(distillor.system).toContain("/distill <k>")
+    expect(distillor.description).toContain("/distill <k> command")
   })
 })
 
@@ -366,8 +518,7 @@ describe("status rpc", () => {
     await plugin.setup(stored.ctx)
     expect(await stored.status(SESSION)).toEqual({ status: { phase: "distilled", k: 2 } })
 
-    const failure = providerError("provider", 500, NETWORK_FAILURE, 0)
-    const h = harness({ rows, outcomes: [failure] })
+    const h = harness({ rows, replies: [rateLimit(NETWORK_FAILURE, { "retry-after": "0" }), answer(SUMMARY)] })
     await plugin.setup(h.ctx)
     expect(await h.status(SESSION)).toEqual({})
     await h.execute()({ sessionID: SESSION, prompt: { text: "2" } })
@@ -385,10 +536,9 @@ describe("status rpc", () => {
   })
 
   test("reports a run that gave up and a summary that is no longer in the context", async () => {
-    const failure = providerError("invalid_request", 400, "Prompt is too long")
-    const h = harness({ rows, outcomes: [failure] })
+    const h = harness({ rows, replies: [failed("provider.invalid-request", "Prompt is too long", { status: 400 })] })
     await plugin.setup(h.ctx)
-    await expect(h.execute()({ sessionID: SESSION, prompt: { text: "2" } })).rejects.toBe(failure)
+    await expect(h.execute()({ sessionID: SESSION, prompt: { text: "2" } })).rejects.toThrow("Prompt is too long")
     expect(phases(h)).toEqual([{ phase: "distilling", k: 2 }, { phase: "failed" }])
     expect(await h.status(SESSION)).toEqual({ status: { phase: "failed" } })
 

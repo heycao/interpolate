@@ -1,4 +1,4 @@
-# distill-advisor
+# distillor
 
 Produce distillation options for a session. Output options only — the user
 chooses and runs `/distill <k>` themselves. Your prompt names the session and
@@ -192,6 +192,8 @@ no safe k — session <id> (<total> messages in the live context)
 ## Rules
 
 - Never execute /distill. Recommendations only.
+- Never summarize a session yourself. When the user asks for a summary, report the
+  levels as usual and tell them to choose one and run `/distill <k>`.
 - Never propose k that summarizes a job that is running now, or one that
   covers a compaction row.
 - Size every message by what the model received for it (chars ÷ 4). Never sum `.tokens.input`.
