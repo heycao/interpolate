@@ -398,12 +398,20 @@ export default Plugin.define({
       }
     }
 
+    const modelOf = (value: unknown): { providerID: string; id: string; variant?: string } | undefined => {
+      if (typeof value !== "object" || value === null) return
+      const record = value as { model?: { providerID?: unknown; id?: unknown; variant?: unknown }; data?: { model?: { providerID?: unknown; id?: unknown; variant?: unknown } } }
+      const model = record.model ?? record.data?.model
+      if (typeof model?.providerID !== "string" || typeof model.id !== "string") return
+      return { providerID: model.providerID, id: model.id, ...(typeof model.variant === "string" ? { variant: model.variant } : {}) }
+    }
+
     const consult = async <T>(sessionID: string, title: string, prompt: string, read: (reply: string) => T): Promise<T> => {
-      const session = (await ctx.session.get({ sessionID })) as { model?: { providerID: string; id: string } }
+      const model = modelOf(await ctx.agent.get({ agentID: DISTILLOR })) ?? modelOf(await ctx.session.get({ sessionID }))
       const job = await ctx.session.create({
         agent: Agent.ID.make(DISTILLOR),
         title,
-        ...(session.model ? { model: session.model } : {}),
+        ...(model ? { model } : {}),
       })
       try {
         await ctx.session.prompt({ sessionID: job.id, text: prompt })

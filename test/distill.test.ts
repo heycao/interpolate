@@ -119,6 +119,7 @@ function harness(options: { stored?: Record<string, unknown>; rows?: Row[]; repl
     agent: {
       transform: async (fn: (editor: { update: (id: string, change: (agent: Record<string, unknown>) => void) => void }) => void) =>
         fn({ update: (id, change) => change((agents[id] ??= {})) }),
+      get: async ({ agentID }: { agentID: string }) => agents[agentID] ?? {},
     },
   }
   return {
@@ -204,6 +205,14 @@ describe("/distill command", () => {
     expect(h.jobs[0]!.parentID).toBeUndefined()
     expect(h.sent.map((item) => item.sessionID)).toEqual([h.jobs[0]!.id])
     expect(h.removed).toEqual([h.jobs[0]!.id])
+  })
+
+  test("uses the distillor agent's model instead of the session's when one is configured", async () => {
+    const h = harness({ rows })
+    await plugin.setup(h.ctx)
+    h.agents["distillor"]!.model = { providerID: "opencode", id: "deepseek-v4.1-flash-free", variant: "default" }
+    await h.execute()({ sessionID: SESSION, prompt: { text: "2" } })
+    expect(h.jobs[0]!.model).toEqual({ providerID: "opencode", id: "deepseek-v4.1-flash-free", variant: "default" })
   })
 
   test("marks the prompt as the summarize job and posts notices that do not wake the model or echo the summary", async () => {
