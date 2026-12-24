@@ -2,14 +2,14 @@ import { Database } from "bun:sqlite"
 
 type SessionRow = { seq: number; type: string; id: string; data: string }
 type HookMessage = { seq: number; id?: string; role: string }
-type Run = { k: number; total: number; distillingSeq: number; distilledSeq: number; distilledIds: string[] }
+type Run = { k: number; total: number; interpolatingSeq: number; interpolatedSeq: number; interpolatedIds: string[] }
 
 const DEFAULT_DATABASE = `${process.env.HOME}/.local/share/opencode/opencode.db`
-const STORAGE_PLUGIN_PREFIX = [..."distill"]
+const STORAGE_PLUGIN_PREFIX = [..."interpolate"]
   .map((char) => char.charCodeAt(0).toString(16).padStart(4, "0"))
   .join("")
-const DISTILLING = /^distill: distilling messages 1\.\.(\d+)/
-const DISTILLED = /^distill: distilled messages 1\.\.(\d+) of (\d+)/
+const DISTILLING = /^(?:interpolate|distill): (?:interpolating|distilling) messages 1\.\.(\d+)/
+const DISTILLED = /^(?:interpolate|distill): (?:interpolated|distilled) messages 1\.\.(\d+) of (\d+)/
 
 const [sessionID, databasePath = DEFAULT_DATABASE] = process.argv.slice(2)
 if (!sessionID) {
@@ -58,61 +58,61 @@ const promptTokens = (row: SessionRow): number => {
 }
 
 const runs: Run[] = []
-let pending: { k: number; distillingSeq: number } | undefined
+let pending: { k: number; interpolatingSeq: number } | undefined
 for (const row of rows) {
   if (row.type !== "synthetic") continue
   const text: string = JSON.parse(row.data).text ?? ""
-  const distilling = DISTILLING.exec(text)
-  if (distilling) {
-    pending = { k: Number(distilling[1]), distillingSeq: row.seq }
+  const interpolating = DISTILLING.exec(text)
+  if (interpolating) {
+    pending = { k: Number(interpolating[1]), interpolatingSeq: row.seq }
     continue
   }
-  const distilled = DISTILLED.exec(text)
-  if (!distilled || !pending) continue
+  const interpolated = DISTILLED.exec(text)
+  if (!interpolated || !pending) continue
   const started = pending
-  const distilledIds = rows
-    .filter((candidate) => candidate.seq < started.distillingSeq)
+  const interpolatedIds = rows
+    .filter((candidate) => candidate.seq < started.interpolatingSeq)
     .slice(0, started.k)
     .map((candidate) => candidate.id)
   runs.push({
-    k: Number(distilled[1]),
-    total: Number(distilled[2]),
-    distillingSeq: started.distillingSeq,
-    distilledSeq: row.seq,
-    distilledIds,
+    k: Number(interpolated[1]),
+    total: Number(interpolated[2]),
+    interpolatingSeq: started.interpolatingSeq,
+    interpolatedSeq: row.seq,
+    interpolatedIds,
   })
   pending = undefined
 }
 
-const leaked = (messages: HookMessage[], cut: number, distilled: Set<string>) =>
-  messages.slice(cut).filter((message) => message.id !== undefined && distilled.has(message.id)).length
+const leaked = (messages: HookMessage[], cut: number, interpolated: Set<string>) =>
+  messages.slice(cut).filter((message) => message.id !== undefined && interpolated.has(message.id)).length
 
 const rowsKept = (messages: HookMessage[], cut: number) =>
   new Set(messages.slice(cut).map((message) => message.seq)).size
 
 const fmt = (value: number) => value.toLocaleString("en-US")
 
-console.log(`session ${sessionID}: ${fmt(rows.length)} stored rows, ${runs.length} distill runs`)
+console.log(`session ${sessionID}: ${fmt(rows.length)} stored rows, ${runs.length} interpolate runs`)
 console.log()
 console.log("  #     k    rows  prompt before   prompt after | old slice(k)        | id anchor")
 console.log("                               (observed)        | kept   leaked      | kept   leaked  rows")
 
 let failures = 0
 runs.forEach((run, index) => {
-  const before = rows.findLast((row) => row.type === "assistant" && row.seq < run.distillingSeq)
-  const after = rows.find((row) => row.type === "assistant" && row.seq > run.distilledSeq)
-  const messages = hookMessages(run.distilledSeq)
-  const distilled = new Set(run.distilledIds)
+  const before = rows.findLast((row) => row.type === "assistant" && row.seq < run.interpolatingSeq)
+  const after = rows.find((row) => row.type === "assistant" && row.seq > run.interpolatedSeq)
+  const messages = hookMessages(run.interpolatedSeq)
+  const interpolated = new Set(run.interpolatedIds)
 
   const oldBailed = messages.length <= run.k
   const oldKept = oldBailed ? 0 : messages.length - run.k
-  const oldLeaked = oldBailed ? leaked(messages, 0, distilled) : leaked(messages, run.k, distilled)
+  const oldLeaked = oldBailed ? leaked(messages, 0, interpolated) : leaked(messages, run.k, interpolated)
 
-  const last = messages.findLastIndex((message) => message.id !== undefined && distilled.has(message.id))
+  const last = messages.findLastIndex((message) => message.id !== undefined && interpolated.has(message.id))
   let cut = last + 1
   while (cut < messages.length && messages[cut].role === "tool") cut += 1
   const newKept = messages.length - cut
-  const newLeaked = leaked(messages, cut, distilled)
+  const newLeaked = leaked(messages, cut, interpolated)
   if (newLeaked !== 0) failures += 1
 
   console.log(
@@ -124,11 +124,11 @@ runs.forEach((run, index) => {
 })
 
 const readEntry = db.query("SELECT value FROM kv WHERE key = ?")
-const stored = readEntry.get(`plugin:${STORAGE_PLUGIN_PREFIX}:distill:${sessionID}`) as { value: string } | null
+const stored = readEntry.get(`plugin:${STORAGE_PLUGIN_PREFIX}:interpolate:${sessionID}`) as { value: string } | null
 const storedEntry = stored ? (JSON.parse(stored.value) as { k?: number; ids?: string[] }) : undefined
 const anchored = Array.isArray(storedEntry?.ids)
 
 console.log()
 console.log(`stored entry: ${storedEntry ? `k=${storedEntry.k}, ${anchored ? `${storedEntry.ids?.length} id anchors` : "no id anchors (legacy; migrated on first request)"}` : "none"}`)
-console.log(`id anchor leak check: ${failures === 0 ? "PASS" : "FAIL"} (${runs.length - failures}/${runs.length} runs leave no distilled message in context)`)
+console.log(`id anchor leak check: ${failures === 0 ? "PASS" : "FAIL"} (${runs.length - failures}/${runs.length} runs leave no interpolated message in context)`)
 process.exit(failures === 0 ? 0 : 1)

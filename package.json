@@ -1,8 +1,8 @@
 {
-  "name": "distill",
-  "version": "0.4.2",
+  "name": "interpolate",
+  "version": "0.5.0",
   "type": "module",
-  "description": "OpenCode plugin: /distill <k> distills the first k messages into a summary, keeps the rest verbatim",
+  "description": "OpenCode plugin: /interpolate <k> interpolates the first k messages into a summary, keeps the rest verbatim",
   "exports": {
     ".": "./index.ts",
     "./rpc": "./rpc.ts",
@@ -13,7 +13,7 @@
     "rpc.ts",
     "status.ts",
     "tui.ts",
-    "distillor"
+    "interpolate"
   ],
   "scripts": {
     "typecheck": "tsc --noEmit"

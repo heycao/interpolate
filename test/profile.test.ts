@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { group, weight, type Message } from "../distillor/profile.ts"
+import { group, weight, type Message } from "../interpolate/profile.ts"
 
 const assistant = (id: string, content: Message["content"], finish: string): Message => ({ id, type: "assistant", content, finish })
 const user = (id: string, text: string, created = 0): Message => ({ id, type: "user", text, time: { created } })
@@ -56,14 +56,17 @@ describe("group", () => {
     expect(group([user("u1", "first", 0), user("u2", "second", 29 * 60_000)]).turns[1].gapHours).toBeUndefined()
   })
 
-  test("reads the distilled prefix from the last notice and places a native compaction", () => {
-    const distilled = group([
+  test("reads the interpolated prefix from the last notice and places a native compaction", () => {
+    const interpolated = group([
       user("u1", "go"),
-      { id: "n1", type: "synthetic", text: "distill: distilled messages 1..12 of 40; messages 13..40 stay verbatim." },
-      { id: "n2", type: "synthetic", text: "distill: distilled messages 1..30 of 60; messages 31..60 stay verbatim." },
+      { id: "n1", type: "synthetic", text: "interpolate: interpolated messages 1..12 of 40; messages 13..40 stay verbatim." },
+      { id: "n2", type: "synthetic", text: "interpolate: interpolated messages 1..30 of 60; messages 31..60 stay verbatim." },
     ])
-    expect(distilled.distilled).toEqual({ k: 30, at: 3 })
-    expect(distilled.compaction).toBe(0)
+    expect(interpolated.interpolated).toEqual({ k: 30, at: 3 })
+    expect(interpolated.compaction).toBe(0)
+
+    const legacy = group([{ id: "n1", type: "synthetic", text: "distill: distilled messages 1..12 of 40; messages 13..40 stay verbatim." }])
+    expect(legacy.interpolated).toEqual({ k: 12, at: 1 })
 
     const compacted = group([{ id: "c1", type: "compaction", reason: "manual", status: "completed", summary: "abcd", metadata: { recent: "abcdef" } }, { id: "i1", type: "idle", outcome: "succeeded" }])
     expect(compacted.compaction).toBe(1)

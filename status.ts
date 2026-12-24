@@ -1,12 +1,12 @@
 export type Status =
-  | { phase: "distilling"; k: number }
+  | { phase: "interpolating"; k: number }
   | { phase: "retry"; attempt: number; attempts: number }
-  | { phase: "distilled"; k: number }
+  | { phase: "interpolated"; k: number }
   | { phase: "failed" }
   | { phase: "not-in-context" }
   | { phase: "refused"; reason: string }
 
-export const PHASES = ["distilling", "retry", "distilled", "failed", "not-in-context", "refused"] as const
+export const PHASES = ["interpolating", "retry", "interpolated", "failed", "not-in-context", "refused"] as const
 
 export const ALERTING = new Set<Status["phase"]>(["failed", "not-in-context", "refused"])
 
@@ -21,12 +21,12 @@ export function parseStatus(value: unknown): Status | undefined {
   const field = record(value)
   if (!field) return undefined
   switch (field.phase) {
-    case "distilling":
-      return count(field.k) ? { phase: "distilling", k: field.k } : undefined
+    case "interpolating":
+      return count(field.k) ? { phase: "interpolating", k: field.k } : undefined
     case "retry":
       return count(field.attempt) && count(field.attempts) ? { phase: "retry", attempt: field.attempt, attempts: field.attempts } : undefined
-    case "distilled":
-      return count(field.k) ? { phase: "distilled", k: field.k } : undefined
+    case "interpolated":
+      return count(field.k) ? { phase: "interpolated", k: field.k } : undefined
     case "failed":
       return { phase: "failed" }
     case "not-in-context":
@@ -52,16 +52,16 @@ export function parseChange(value: unknown): { sessionID: string; status: Status
 
 export function formatStatus(status: Status): string {
   switch (status.phase) {
-    case "distilling":
-      return `distilling 1–${status.k}…`
+    case "interpolating":
+      return `interpolating 1–${status.k}…`
     case "retry":
       return `retry ${status.attempt}/${status.attempts}…`
-    case "distilled":
-      return `1–${status.k} distilled`
+    case "interpolated":
+      return `1–${status.k} interpolated`
     case "failed":
       return "failed · context unchanged"
     case "not-in-context":
-      return "distilled messages not in context"
+      return "interpolated messages not in context"
     case "refused":
       return `refused · ${status.reason}`
   }

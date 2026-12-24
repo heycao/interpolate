@@ -12,23 +12,23 @@ type Sent = { sessionID: string; text: string }
 type RpcHandlers = { status: (input: unknown) => Promise<unknown> }
 
 const SESSION = "ses_test"
-const ENTRY_KEY = `distill:${SESSION}`
+const ENTRY_KEY = `interpolate:${SESSION}`
 const NETWORK_FAILURE = "Internal network failure, error id: 20261130175430a0a2856027b8402c, please try again later."
 const FAIR_USAGE =
   "Your account's current usage pattern does not comply with the Fair Usage Policy, and your request frequency has been limited. For details, please refer to the Subscription Service Agreement. To restore access, please submit a request."
-const DISTILLING = "distill: distilling messages 1..2…"
-const DISTILLED = "distill: distilled messages 1..2 of 4; messages 3..4 stay verbatim."
+const DISTILLING = "interpolate: interpolating messages 1..2…"
+const DISTILLED = "interpolate: interpolated messages 1..2 of 4; messages 3..4 stay verbatim."
 const SUMMARY = "## Objective\n- SUMMARY BODY"
-const FINDING = "distill: finding the momentum cut…"
+const FINDING = "interpolate: finding the momentum cut…"
 const LEVELS_REPORT = [
-  "distill levels — session ses_test (4 messages, ~40 tok)",
-  "already distilled: none",
+  "interpolate levels — session ses_test (4 messages, ~40 tok)",
+  "already interpolated: none",
   "",
   "  level 1 · momentum        k = 2   end of job 1   saves ~8 tok/request",
   "  level 2 · balance        k = 3   end of job 2   saves ~15 tok/request",
   "  level 3 · performative   k = 3   last message before job 3   saves ~15 tok/request",
   "",
-  "Choose one and run: /distill <k>",
+  "Choose one and run: /interpolate <k>",
   "k: momentum=2 balance=3 performative=3",
 ].join("\n")
 
@@ -140,7 +140,7 @@ function harness(options: { stored?: Record<string, unknown>; rows?: Row[]; repl
       return hook
     },
     execute: () => {
-      if (!execute) throw new Error("distill command was not registered")
+      if (!execute) throw new Error("interpolate command was not registered")
       return execute
     },
   }
@@ -195,22 +195,22 @@ describe("context hook", () => {
   })
 })
 
-describe("/distill command", () => {
-  test("runs distillor in a temporary top-level session, then removes it", async () => {
+describe("/interpolate command", () => {
+  test("runs interpolate in a temporary top-level session, then removes it", async () => {
     const h = harness({ rows })
     await plugin.setup(h.ctx)
     await h.execute()({ sessionID: SESSION, prompt: { text: "2" } })
     expect(h.jobs).toHaveLength(1)
-    expect(h.jobs[0]).toMatchObject({ agent: "distillor", title: "distillor summary 1..2", model: { providerID: "provider", id: "model" } })
+    expect(h.jobs[0]).toMatchObject({ agent: "interpolate", title: "interpolate summary 1..2", model: { providerID: "provider", id: "model" } })
     expect(h.jobs[0]!.parentID).toBeUndefined()
     expect(h.sent.map((item) => item.sessionID)).toEqual([h.jobs[0]!.id])
     expect(h.removed).toEqual([h.jobs[0]!.id])
   })
 
-  test("uses the distillor agent's model instead of the session's when one is configured", async () => {
+  test("uses the interpolate agent's model instead of the session's when one is configured", async () => {
     const h = harness({ rows })
     await plugin.setup(h.ctx)
-    h.agents["distillor"]!.model = { providerID: "opencode", id: "deepseek-v4.1-flash-free", variant: "default" }
+    h.agents["interpolate"]!.model = { providerID: "opencode", id: "deepseek-v4.1-flash-free", variant: "default" }
     await h.execute()({ sessionID: SESSION, prompt: { text: "2" } })
     expect(h.jobs[0]!.model).toEqual({ providerID: "opencode", id: "deepseek-v4.1-flash-free", variant: "default" })
   })
@@ -219,7 +219,7 @@ describe("/distill command", () => {
     const h = harness({ rows })
     await plugin.setup(h.ctx)
     await h.execute()({ sessionID: SESSION, prompt: { text: "2" } })
-    expect(h.sent[0]!.text.startsWith("DISTILLOR JOB: summarize\n")).toBe(true)
+    expect(h.sent[0]!.text.startsWith("INTERPOLATE JOB: summarize\n")).toBe(true)
     expect(h.sent[0]!.text).toContain("[1] user: first")
     expect(h.sent[0]!.text).not.toContain("[3] user: second")
     expect(h.storage[ENTRY_KEY]).toEqual({ k: 2, ids: ["u1", "a1"], summary: SUMMARY })
@@ -273,7 +273,7 @@ describe("/distill command", () => {
     expect(h.sent).toHaveLength(1)
   })
 
-  test("refuses k values that are not positive integers without running distillor", async () => {
+  test("refuses k values that are not positive integers without running interpolate", async () => {
     const h = harness({ rows })
     await plugin.setup(h.ctx)
     await h.execute()({ sessionID: SESSION, prompt: { text: "soon" } })
@@ -284,20 +284,20 @@ describe("/distill command", () => {
   })
 })
 
-describe("/distill level names", () => {
-  test("asks distillor for the levels, then distills up to that level without touching the status line in between", async () => {
+describe("/interpolate level names", () => {
+  test("asks interpolate for the levels, then interpolates up to that level without touching the status line in between", async () => {
     const h = harness({ rows, replies: [answer(LEVELS_REPORT)] })
     await plugin.setup(h.ctx)
     await h.execute()({ sessionID: SESSION, prompt: { text: "momentum" } })
-    expect(h.jobs.map((job) => job.title)).toEqual(["distillor momentum cut", "distillor summary 1..2"])
-    expect(h.sent[0]!.text.startsWith("DISTILLOR JOB: advise\nSession: ses_test\n")).toBe(true)
-    expect(h.sent[0]!.text).toContain("/distill momentum")
-    expect(h.sent[1]!.text.startsWith("DISTILLOR JOB: summarize\n")).toBe(true)
+    expect(h.jobs.map((job) => job.title)).toEqual(["interpolate momentum cut", "interpolate summary 1..2"])
+    expect(h.sent[0]!.text.startsWith("INTERPOLATE JOB: advise\nSession: ses_test\n")).toBe(true)
+    expect(h.sent[0]!.text).toContain("/interpolate momentum")
+    expect(h.sent[1]!.text.startsWith("INTERPOLATE JOB: summarize\n")).toBe(true)
     expect(h.storage[ENTRY_KEY]).toEqual({ k: 2, ids: ["u1", "a1"], summary: SUMMARY })
     expect(h.synthetics.map((notice) => notice.text)).toEqual([FINDING, DISTILLING, DISTILLED])
     expect(h.emitted.map(([, data]) => (data as { status: Status }).status)).toEqual([
-      { phase: "distilling", k: 2 },
-      { phase: "distilled", k: 2 },
+      { phase: "interpolating", k: 2 },
+      { phase: "interpolated", k: 2 },
     ])
     expect(h.removed).toEqual(h.jobs.map((job) => job.id))
   })
@@ -314,14 +314,14 @@ describe("/distill level names", () => {
     await plugin.setup(second.ctx)
     await second.execute()({ sessionID: SESSION, prompt: { text: "balance" } })
     expect(second.storage[ENTRY_KEY]).toMatchObject({ k: 2 })
-    expect(second.jobs.map((job) => job.title)).toEqual(["distillor balance cut", "distillor summary 1..2"])
+    expect(second.jobs.map((job) => job.title)).toEqual(["interpolate balance cut", "interpolate summary 1..2"])
   })
 
   test("accepts a level name in any letter case", async () => {
     const h = harness({ rows, replies: [answer(LEVELS_REPORT)] })
     await plugin.setup(h.ctx)
     await h.execute()({ sessionID: SESSION, prompt: { text: "PERFORMATIVE" } })
-    expect(h.jobs.map((job) => job.title)).toEqual(["distillor performative cut", "distillor summary 1..3"])
+    expect(h.jobs.map((job) => job.title)).toEqual(["interpolate performative cut", "interpolate summary 1..3"])
     expect(h.storage[ENTRY_KEY]).toMatchObject({ k: 3 })
   })
 
@@ -334,7 +334,7 @@ describe("/distill level names", () => {
     expect(h.storage[ENTRY_KEY]).toBeUndefined()
     expect(h.synthetics.map((notice) => notice.text)).toEqual([
       FINDING,
-      "distill: momentum has no cut — the first job after messages 1..1 is unfinished. Context unchanged.\n\n" + noCut,
+      "interpolate: momentum has no cut — the first job after messages 1..1 is unfinished. Context unchanged.\n\n" + noCut,
     ])
     expect(await h.status(SESSION)).toEqual({ status: { phase: "refused", reason: "momentum has no cut: the first job after messages 1..1 is unfinished" } })
     expect(h.removed).toEqual([h.jobs[0]!.id])
@@ -346,7 +346,7 @@ describe("/distill level names", () => {
     await plugin.setup(h.ctx)
     await h.execute()({ sessionID: SESSION, prompt: { text: "balance" } })
     expect(h.synthetics[1]!.text).toBe(
-      "distill: balance has no cut — the only job after messages 1..3 is still open k = 6 becomes available when that job is no longer running. Context unchanged.\n\n" + none,
+      "interpolate: balance has no cut — the only job after messages 1..3 is still open k = 6 becomes available when that job is no longer running. Context unchanged.\n\n" + none,
     )
     expect(await h.status(SESSION)).toEqual({
       status: { phase: "refused", reason: "balance has no cut: the only job after messages 1..3 is still open k = 6 becomes available when that job is no longer running" },
@@ -355,7 +355,7 @@ describe("/distill level names", () => {
 
   test("joins the indented continuation of a level's reason", async () => {
     const wrapped = [
-      "distill levels — session ses_test (6 messages)",
+      "interpolate levels — session ses_test (6 messages)",
       "  level 1 · momentum   no cut: k = 3 (end of job 1) saves ~-1,281 tok/request.",
       "                          The whole context is ~38 tok.",
       "  level 2 · balance    no cut: the only job end at or before the bound is",
@@ -377,32 +377,32 @@ describe("/distill level names", () => {
     expect(h.sent).toHaveLength(2)
     expect(h.synthetics.map((notice) => notice.text)).toEqual([
       FINDING,
-      "distill: finding the momentum cut failed — unusable report: the report has no k for level 1 (momentum); retry 2/2 in 2s…",
-      "distill: finding the momentum cut failed after 2 attempts — unusable report: the report has no k for level 1 (momentum). Context unchanged.\n\nStill none.",
+      "interpolate: finding the momentum cut failed — unusable report: the report has no k for level 1 (momentum); retry 2/2 in 2s…",
+      "interpolate: finding the momentum cut failed after 2 attempts — unusable report: the report has no k for level 1 (momentum). Context unchanged.\n\nStill none.",
     ])
     expect(await h.status(SESSION)).toEqual({ status: { phase: "failed" } })
     expect(h.removed).toEqual(h.jobs.map((job) => job.id))
   }, 10_000)
 
-  test("retries a failed advice job and still distills", async () => {
+  test("retries a failed advice job and still interpolates", async () => {
     const h = harness({ rows, replies: [rateLimit(NETWORK_FAILURE, { "retry-after": "0" }), answer(LEVELS_REPORT)] })
     await plugin.setup(h.ctx)
     await h.execute()({ sessionID: SESSION, prompt: { text: "momentum" } })
     expect(h.synthetics.map((notice) => notice.text)).toEqual([
       FINDING,
-      `distill: finding the momentum cut failed — provider.rate-limit (HTTP 429): ${NETWORK_FAILURE}; retry 2/4 in 0s…`,
+      `interpolate: finding the momentum cut failed — provider.rate-limit (HTTP 429): ${NETWORK_FAILURE}; retry 2/4 in 0s…`,
       DISTILLING,
       DISTILLED,
     ])
     expect(h.emitted.map(([, data]) => (data as { status: Status }).status)).toEqual([
-      { phase: "distilling", k: 2 },
-      { phase: "distilled", k: 2 },
+      { phase: "interpolating", k: 2 },
+      { phase: "interpolated", k: 2 },
     ])
     expect(h.storage[ENTRY_KEY]).toMatchObject({ k: 2 })
   })
 })
 
-describe("/distill distillation retry", () => {
+describe("/interpolate retry", () => {
   test("retries a rate limit and still stores the entry", async () => {
     const h = harness({ rows, replies: [rateLimit(NETWORK_FAILURE, { "retry-after": "0" }), answer(SUMMARY)] })
     await plugin.setup(h.ctx)
@@ -413,7 +413,7 @@ describe("/distill distillation retry", () => {
     expect(h.storage[ENTRY_KEY]).toEqual({ k: 2, ids: ["u1", "a1"], summary: SUMMARY })
     expect(h.synthetics.map((notice) => notice.text)).toEqual([
       DISTILLING,
-      `distill: distilling failed — provider.rate-limit (HTTP 429): ${NETWORK_FAILURE}; retry 2/4 in 0s…`,
+      `interpolate: interpolating failed — provider.rate-limit (HTTP 429): ${NETWORK_FAILURE}; retry 2/4 in 0s…`,
       DISTILLED,
     ])
     expect(h.synthetics.every((notice) => notice.resume === false)).toBe(true)
@@ -429,7 +429,7 @@ describe("/distill distillation retry", () => {
     expect(texts).toHaveLength(5)
     expect(texts[1]).toContain("retry 2/4")
     expect(texts[3]).toContain("retry 4/4")
-    expect(texts[4]).toBe(`distill: distilling failed after 4 attempts — provider.rate-limit (HTTP 429): ${NETWORK_FAILURE}. Context unchanged.`)
+    expect(texts[4]).toBe(`interpolate: interpolating failed after 4 attempts — provider.rate-limit (HTTP 429): ${NETWORK_FAILURE}. Context unchanged.`)
   })
 
   test("does not retry a failure that cannot succeed on retry", async () => {
@@ -438,7 +438,7 @@ describe("/distill distillation retry", () => {
     await expect(h.execute()({ sessionID: SESSION, prompt: { text: "2" } })).rejects.toThrow("Prompt is too long")
     expect(h.sent).toHaveLength(1)
     expect(h.synthetics[1]!.text).toBe(
-      "distill: distilling failed after 1 attempt — provider.invalid-request (HTTP 400): Prompt is too long. Context unchanged.",
+      "interpolate: interpolating failed after 1 attempt — provider.invalid-request (HTTP 400): Prompt is too long. Context unchanged.",
     )
   })
 
@@ -448,7 +448,7 @@ describe("/distill distillation retry", () => {
     await expect(h.execute()({ sessionID: SESSION, prompt: { text: "2" } })).rejects.toThrow("slow down")
     expect(h.sent).toHaveLength(1)
     expect(h.synthetics[1]!.text).toBe(
-      "distill: distilling failed — provider.rate-limit (HTTP 429): slow down; the provider asked for a 60s wait, over the 30s retry limit. Context unchanged.",
+      "interpolate: interpolating failed — provider.rate-limit (HTTP 429): slow down; the provider asked for a 60s wait, over the 30s retry limit. Context unchanged.",
     )
   })
 
@@ -458,7 +458,7 @@ describe("/distill distillation retry", () => {
     await expect(h.execute()({ sessionID: SESSION, prompt: { text: "2" } })).rejects.toThrow(FAIR_USAGE)
     expect(h.sent).toHaveLength(1)
     expect(h.removed).toEqual([h.jobs[0]!.id])
-    expect(h.synthetics[1]!.text).toBe(`distill: distilling failed after 1 attempt — provider.rate-limit (HTTP 429): ${FAIR_USAGE}. Context unchanged.`)
+    expect(h.synthetics[1]!.text).toBe(`interpolate: interpolating failed after 1 attempt — provider.rate-limit (HTTP 429): ${FAIR_USAGE}. Context unchanged.`)
   })
 
   test("retries an unusable reply once, then gives up", async () => {
@@ -471,8 +471,8 @@ describe("/distill distillation retry", () => {
     expect(h.storage[ENTRY_KEY]).toBeUndefined()
     expect(h.synthetics.map((notice) => notice.text)).toEqual([
       DISTILLING,
-      'distill: distilling failed — unusable reply: the reply has no "## Objective" heading; retry 2/2 in 2s…\n\nHere is what happened.',
-      'distill: distilling failed after 2 attempts — unusable reply: the reply has no "## Objective" heading. Context unchanged.\n\nStill no heading.',
+      'interpolate: interpolating failed — unusable reply: the reply has no "## Objective" heading; retry 2/2 in 2s…\n\nHere is what happened.',
+      'interpolate: interpolating failed after 2 attempts — unusable reply: the reply has no "## Objective" heading. Context unchanged.\n\nStill no heading.',
     ])
   }, 10_000)
 
@@ -486,7 +486,7 @@ describe("/distill distillation retry", () => {
     await expect(h.execute()({ sessionID: SESSION, prompt: { text: "2" } })).rejects.toThrow("Step interrupted")
     expect(h.sent).toHaveLength(1)
     expect(h.storage[ENTRY_KEY]).toBeUndefined()
-    expect(h.synthetics[1]!.text).toBe("distill: distilling failed after 1 attempt — aborted: Step interrupted. Context unchanged.")
+    expect(h.synthetics[1]!.text).toBe("interpolate: interpolating failed after 1 attempt — aborted: Step interrupted. Context unchanged.")
   })
 
   test("reports a summarizer session that failed before any reply", async () => {
@@ -495,7 +495,7 @@ describe("/distill distillation retry", () => {
     await plugin.setup(h.ctx)
     await expect(h.execute()({ sessionID: SESSION, prompt: { text: "2" } })).rejects.toThrow("Model unavailable: provider/model")
     expect(h.sent).toHaveLength(1)
-    expect(h.synthetics[1]!.text).toBe("distill: distilling failed after 1 attempt — provider.no-route: Model unavailable: provider/model. Context unchanged.")
+    expect(h.synthetics[1]!.text).toBe("interpolate: interpolating failed after 1 attempt — provider.no-route: Model unavailable: provider/model. Context unchanged.")
   })
 
   test("removes the temporary session even when waiting fails", async () => {
@@ -503,7 +503,7 @@ describe("/distill distillation retry", () => {
     await plugin.setup(h.ctx)
     await expect(h.execute()({ sessionID: SESSION, prompt: { text: "2" } })).rejects.toThrow("server gone")
     expect(h.removed).toEqual([h.jobs[0]!.id])
-    expect(h.synthetics[1]!.text).toBe("distill: distilling failed after 1 attempt — unknown error: server gone. Context unchanged.")
+    expect(h.synthetics[1]!.text).toBe("interpolate: interpolating failed after 1 attempt — unknown error: server gone. Context unchanged.")
   })
 
   test("keeps waiting while the summarizer session has neither replied nor ended", async () => {
@@ -512,7 +512,7 @@ describe("/distill distillation retry", () => {
     let reads = 0
     h.ctx.session.context = (async (input: { sessionID: string }) => {
       const rows = await context(input)
-      return input.sessionID !== SESSION && reads++ < 2 ? [{ id: "job-prompt", type: "user", text: "DISTILLOR JOB: summarize" }] : rows
+      return input.sessionID !== SESSION && reads++ < 2 ? [{ id: "job-prompt", type: "user", text: "INTERPOLATE JOB: summarize" }] : rows
     }) as typeof h.ctx.session.context
     await plugin.setup(h.ctx)
     await h.execute()({ sessionID: SESSION, prompt: { text: "2" } })
@@ -636,28 +636,28 @@ describe("withRetry", () => {
   })
 })
 
-describe("distillor subagent", () => {
+describe("interpolate subagent", () => {
   test("is registered as a subagent that advises, summarizes only on the job prompt, and may only run the profile script", async () => {
     const h = harness()
     await plugin.setup(h.ctx)
-    const distillor = h.agents["distillor"]!
-    expect(distillor).toMatchObject({ name: "Distillor", mode: "subagent" })
-    expect(h.agents["distill-advisor"]).toBeUndefined()
-    expect(distillor.permissions).toEqual([
+    const interpolate = h.agents["interpolate"]!
+    expect(interpolate).toMatchObject({ name: "Interpolate", mode: "subagent" })
+    expect(h.agents["interpolate-advisor"]).toBeUndefined()
+    expect(interpolate.permissions).toEqual([
       { action: "*", resource: "*", effect: "deny" },
       { action: "external_directory", resource: "*", effect: "allow" },
-      { action: "shell", resource: expect.stringMatching(/^bun .*\/distillor\/profile\.ts \*$/), effect: "allow" },
+      { action: "shell", resource: expect.stringMatching(/^bun .*\/interpolate\/profile\.ts \*$/), effect: "allow" },
     ])
-    expect(distillor.system).toContain("--procedure")
-    expect(distillor.system).toContain("distillor/profile.ts")
-    expect(distillor.system).not.toContain("procedure.md")
-    expect(distillor.system).toContain("DISTILLOR JOB: summarize")
-    expect(distillor.system).toContain("DISTILLOR JOB: advise")
-    expect(distillor.system).toContain("/distill momentum")
-    expect(distillor.system).toContain("k: line")
-    expect(distillor.system).toContain("Never summarize a session in the advise job")
-    expect(distillor.system).toContain("/distill <k>")
-    expect(distillor.description).toContain("momentum, balance and performative")
+    expect(interpolate.system).toContain("--procedure")
+    expect(interpolate.system).toContain("interpolate/profile.ts")
+    expect(interpolate.system).not.toContain("procedure.md")
+    expect(interpolate.system).toContain("INTERPOLATE JOB: summarize")
+    expect(interpolate.system).toContain("INTERPOLATE JOB: advise")
+    expect(interpolate.system).toContain("/interpolate momentum")
+    expect(interpolate.system).toContain("k: line")
+    expect(interpolate.system).toContain("Never summarize a session in the advise job")
+    expect(interpolate.system).toContain("/interpolate <k>")
+    expect(interpolate.description).toContain("momentum, balance and performative")
   })
 })
 
@@ -668,30 +668,30 @@ describe("status rpc", () => {
   test("answers from the stored entry and announces each phase of a run", async () => {
     const stored = harness({ stored: { [ENTRY_KEY]: { k: 2, ids: ["u1", "a1"], summary: "SUMMARY BODY" } } })
     await plugin.setup(stored.ctx)
-    expect(await stored.status(SESSION)).toEqual({ status: { phase: "distilled", k: 2 } })
+    expect(await stored.status(SESSION)).toEqual({ status: { phase: "interpolated", k: 2 } })
 
     const h = harness({ rows, replies: [rateLimit(NETWORK_FAILURE, { "retry-after": "0" }), answer(SUMMARY)] })
     await plugin.setup(h.ctx)
     expect(await h.status(SESSION)).toEqual({})
     await h.execute()({ sessionID: SESSION, prompt: { text: "2" } })
     expect(phases(h)).toEqual([
-      { phase: "distilling", k: 2 },
+      { phase: "interpolating", k: 2 },
       { phase: "retry", attempt: 2, attempts: 4 },
-      { phase: "distilled", k: 2 },
+      { phase: "interpolated", k: 2 },
     ])
     expect(targets(h)).toEqual([
       ["changed", SESSION],
       ["changed", SESSION],
       ["changed", SESSION],
     ])
-    expect(await h.status(SESSION)).toEqual({ status: { phase: "distilled", k: 2 } })
+    expect(await h.status(SESSION)).toEqual({ status: { phase: "interpolated", k: 2 } })
   })
 
   test("reports a run that gave up and a summary that is no longer in the context", async () => {
     const h = harness({ rows, replies: [failed("provider.invalid-request", "Prompt is too long", { status: 400 })] })
     await plugin.setup(h.ctx)
     await expect(h.execute()({ sessionID: SESSION, prompt: { text: "2" } })).rejects.toThrow("Prompt is too long")
-    expect(phases(h)).toEqual([{ phase: "distilling", k: 2 }, { phase: "failed" }])
+    expect(phases(h)).toEqual([{ phase: "interpolating", k: 2 }, { phase: "failed" }])
     expect(await h.status(SESSION)).toEqual({ status: { phase: "failed" } })
 
     const detached = harness({ stored: { [ENTRY_KEY]: { k: 2, ids: ["gone-1", "gone-2"], summary: "SUMMARY BODY" } } })
@@ -710,21 +710,21 @@ describe("status rpc", () => {
     await h.execute()({ sessionID: SESSION, prompt: { text: "4" } })
     expect(phases(h)).toEqual([
       { phase: "refused", reason: '"soon" is not a count or a level' },
-      { phase: "refused", reason: "nothing to distill: session has 4 messages" },
+      { phase: "refused", reason: "nothing to interpolate: session has 4 messages" },
     ])
     expect(h.synthetics).toHaveLength(2)
-    expect(await h.status(SESSION)).toEqual({ status: { phase: "refused", reason: "nothing to distill: session has 4 messages" } })
+    expect(await h.status(SESSION)).toEqual({ status: { phase: "refused", reason: "nothing to interpolate: session has 4 messages" } })
   })
 
   test("narrows the wire to well-formed statuses only", () => {
-    expect(parseStatus({ phase: "distilling", k: 12 })).toEqual({ phase: "distilling", k: 12 })
+    expect(parseStatus({ phase: "interpolating", k: 12 })).toEqual({ phase: "interpolating", k: 12 })
     expect(parseStatus({ phase: "retry", attempt: 2, attempts: 4 })).toEqual({ phase: "retry", attempt: 2, attempts: 4 })
-    expect(parseStatus({ phase: "distilled", k: 0 })).toEqual({ phase: "distilled", k: 0 })
+    expect(parseStatus({ phase: "interpolated", k: 0 })).toEqual({ phase: "interpolated", k: 0 })
     expect(parseStatus({ phase: "failed" })).toEqual({ phase: "failed" })
     expect(parseStatus({ phase: "not-in-context" })).toEqual({ phase: "not-in-context" })
-    expect(parseStatus({ phase: "refused", reason: "nothing to distill: session has 4 messages" })).toEqual({
+    expect(parseStatus({ phase: "refused", reason: "nothing to interpolate: session has 4 messages" })).toEqual({
       phase: "refused",
-      reason: "nothing to distill: session has 4 messages",
+      reason: "nothing to interpolate: session has 4 messages",
     })
     for (const malformed of [
       undefined,
@@ -733,8 +733,8 @@ describe("status rpc", () => {
       {},
       { phase: "compacted" },
       { phase: "summarizing", k: "1" },
-      { phase: "distilling", k: "1" },
-      { phase: "distilling", k: -1 },
+      { phase: "interpolating", k: "1" },
+      { phase: "interpolating", k: -1 },
       { phase: "retry", attempt: 1 },
       { phase: "refused" },
       { phase: "refused", reason: " " },
@@ -742,7 +742,7 @@ describe("status rpc", () => {
       { phase: "unknown" },
     ])
       expect(parseStatus(malformed)).toBeUndefined()
-    expect(parseReply({ status: { phase: "distilled", k: 3 } })).toEqual({ phase: "distilled", k: 3 })
+    expect(parseReply({ status: { phase: "interpolated", k: 3 } })).toEqual({ phase: "interpolated", k: 3 })
     expect(parseReply({})).toBeUndefined()
     expect(parseChange({ sessionID: SESSION, status: { phase: "failed" } })).toEqual({ sessionID: SESSION, status: { phase: "failed" } })
     expect(parseChange({ status: { phase: "failed" } })).toBeUndefined()
@@ -751,25 +751,25 @@ describe("status rpc", () => {
 
   test("formats each phase and marks the ones that need attention", () => {
     const statuses: Status[] = [
-      { phase: "distilling", k: 12 },
+      { phase: "interpolating", k: 12 },
       { phase: "retry", attempt: 2, attempts: 4 },
-      { phase: "distilled", k: 12 },
+      { phase: "interpolated", k: 12 },
       { phase: "failed" },
       { phase: "not-in-context" },
-      { phase: "refused", reason: "nothing to distill: session has 4 messages" },
+      { phase: "refused", reason: "nothing to interpolate: session has 4 messages" },
     ]
     expect(statuses.map(formatStatus)).toEqual([
-      "distilling 1–12…",
+      "interpolating 1–12…",
       "retry 2/4…",
-      "1–12 distilled",
+      "1–12 interpolated",
       "failed · context unchanged",
-      "distilled messages not in context",
-      "refused · nothing to distill: session has 4 messages",
+      "interpolated messages not in context",
+      "refused · nothing to interpolate: session has 4 messages",
     ])
     expect(statuses.filter((status) => ALERTING.has(status.phase)).map(formatStatus)).toEqual([
       "failed · context unchanged",
-      "distilled messages not in context",
-      "refused · nothing to distill: session has 4 messages",
+      "interpolated messages not in context",
+      "refused · nothing to interpolate: session has 4 messages",
     ])
   })
 })

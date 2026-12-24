@@ -10,5 +10,5 @@
     "allowImportingTsExtensions": true,
     "types": ["bun"]
   },
-  "include": ["index.ts", "rpc.ts", "status.ts", "tui.ts", "test/**/*.ts", "lab/**/*.ts", "distillor/**/*.ts"]
+  "include": ["index.ts", "rpc.ts", "status.ts", "tui.ts", "test/**/*.ts", "lab/**/*.ts", "interpolate/**/*.ts"]
 }

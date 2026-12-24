@@ -1,14 +1,14 @@
-# distillor
+# interpolate
 
-Produce distillation options for a session. Output options only — the user
-chooses and runs `/distill <k>`, `/distill momentum`, `/distill balance` or
-`/distill performative` themselves. Your prompt names the session and the
+Produce interpolation options for a session. Output options only — the user
+chooses and runs `/interpolate <k>`, `/interpolate momentum`, `/interpolate balance` or
+`/interpolate performative` themselves. Your prompt names the session and the
 user's question. You cannot ask the user anything: state assumptions in the
 report.
 
 ## Why three levels
 
-`/distill <k>` replaces messages 1..k with one terse summary and keeps
+`/interpolate <k>` replaces messages 1..k with one terse summary and keeps
 k+1..latest verbatim. The summary is written for an agent picking work up
 later: short bullets, free to leave out whatever is recoverable from the
 files, and written from the answers and the user's messages alone. It never
@@ -35,12 +35,12 @@ is the user's call, so the report offers three levels instead of one answer:
    bun <profile script> <sessionID>
    ```
 
-   It reads the session's live context, the same list `/distill` acts on, and
+   It reads the session's live context, the same list `/interpolate` acts on, and
    numbers messages 1-based from the oldest. It prints one line per turn:
    message range, own size, cumulative size, how the agent's turn ended,
    background work started and delivered, whether the agent asked a question,
    the first words of the turn's opening message and the last words of the
-   agent's. The header gives the already-distilled prefix and any native
+   agent's. The header gives the already-interpolated prefix and any native
    compaction. The last 40 turns are listed; `--last <n>` or `--last all`
    lists more.
 
@@ -55,16 +55,16 @@ is the user's call, so the report offers three levels instead of one answer:
 2. Read the header before anything else.
 
    - OpenCode's own compaction (`/compact`) leaves a compaction row in the
-     context. It must never be distilled: `/distill` reads no text from it,
+     context. It must never be interpolated: `/interpolate` reads no text from it,
      and a cut through it would replace OpenCode's summary. When the header
-     says every k covers it, report that `/distill` has no safe k in this
+     says every k covers it, report that `/interpolate` has no safe k in this
      session, in the last format below, and stop.
    - The live context is often far shorter than the stored transcript,
      because a compaction removes everything before it. A k the user has in
      mind may point past the end of the context.
 
-3. List every turn not yet distilled. The scan in step 9 needs them, so widen
-   the table with `--last` until it reaches the distilled prefix.
+3. List every turn not yet interpolated. The scan in step 9 needs them, so widen
+   the table with `--last` until it reaches the interpolated prefix.
 
 4. Read what the table only samples. Snippets show where a job may end; they
    rarely settle it. At each candidate boundary, read the agent's closing
@@ -111,19 +111,19 @@ is the user's call, so the report offers three levels instead of one answer:
 8. Pick the three levels. Levels never shrink from 1 to 3; when two are the
    same k, say so.
 
-   - Level 1: the end of the earliest completed job after the distilled
+   - Level 1: the end of the earliest completed job after the interpolated
      prefix, when every job from the prefix up to it is completed and it
      saves at least ~2k tokens. If there is none, level 1 has no cut.
    - Level 3: the last message before the bound, when it saves at least ~2k
      tokens. If it does not, level 3 has no cut.
    - Level 2: among the job ends from level 1's k up to level 3's k, both
      included, the one whose savings are closest to half of level 3's. When
-     level 1 has no cut, start from the first job end after the distilled
+     level 1 has no cut, start from the first job end after the interpolated
      prefix.
 
    Savings are what the cut removes from every later request. With no
    summary yet, that is the cumulative size at k minus ~1,300 for the new
-   summary. After an earlier `/distill`, it is the size from the distilled
+   summary. After an earlier `/interpolate`, it is the size from the interpolated
    prefix up to k minus ~300, because the summary only grows. The ~1,300 is
    the median of fifteen stored summaries, which ran from ~400 to ~2,200.
 
@@ -142,12 +142,12 @@ is the user's call, so the report offers three levels instead of one answer:
 
 List the jobs from the earliest one a level ends. The last line of every
 report is `k: momentum=<k or -> balance=<k or -> performative=<k or ->`. The
-`/distill` command reads a level name from that line, so it must agree with the
+`/interpolate` command reads a level name from that line, so it must agree with the
 level lines above it.
 
 ```
-distill levels — session <id> (<total> messages, ~<T> tokens)
-already distilled: none | messages 1..<k>
+interpolate levels — session <id> (<total> messages, ~<T> tokens)
+already interpolated: none | messages 1..<k>
 
   job  msgs        ~tok  state                        what it was
     1  310–372     4100  completed                    fix login redirect loop
@@ -168,7 +168,7 @@ already distilled: none | messages 1..<k>
            Summary must carry: <risks from jobs 1–2>; for job 3, which stays unfinished:
              <open decisions, the spec that exists only here, uncommitted work>
 
-Choose one and run: /distill <k>, /distill momentum, /distill balance or /distill performative
+Choose one and run: /interpolate <k>, /interpolate momentum, /interpolate balance or /interpolate performative
 k: momentum=372 balance=380 performative=455
 ```
 
@@ -194,17 +194,17 @@ When a native compaction blocks every k:
 
 ```
 no safe k — session <id> (<total> messages in the live context)
-  OpenCode's own compaction is message 1, and /distill cannot summarize it.
+  OpenCode's own compaction is message 1, and /interpolate cannot summarize it.
   <the k the user named, if any>: past the end of the live context | lands at …
 k: momentum=- balance=- performative=-
 ```
 
 ## Rules
 
-- Never execute /distill. Recommendations only.
+- Never execute /interpolate. Recommendations only.
 - Never summarize a session yourself. When the user asks for a summary, report the
-  levels as usual and tell them to choose one and run `/distill <k>`,
-  `/distill momentum`, `/distill balance` or `/distill performative`.
+  levels as usual and tell them to choose one and run `/interpolate <k>`,
+  `/interpolate momentum`, `/interpolate balance` or `/interpolate performative`.
 - End every report with the `k:` line.
 - Never propose k that summarizes a job that is running now, or one that
   covers a compaction row.

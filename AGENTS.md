@@ -1,12 +1,12 @@
-# distill
+# interpolate
 
-OpenCode plugin: `/distill <k>` — distills the first k messages of the session
+OpenCode plugin: `/interpolate <k>` — interpolates the first k messages of the session
 into a summary using OpenCode's built-in compaction prompt; messages after k stay
-verbatim. In place of k it also takes a level name from the distillor
+verbatim. In place of k it also takes a level name from the interpolate
 report: `momentum`, `balance` or `performative`.
 
-The `distillor` subagent (`distillor/`) advises on where to cut a session and
-writes the summary for `/distill <k>` in a temporary session.
+The `interpolate` subagent (`interpolate/`) advises on where to cut a session and
+writes the summary for `/interpolate <k>` in a temporary session.
 
 ## Notes for the agent
 

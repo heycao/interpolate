@@ -43,11 +43,11 @@ export type Session = {
   tokens: number[]
   cum: number[]
   turns: Turn[]
-  distilled?: { k: number; at: number }
+  interpolated?: { k: number; at: number }
   compaction: number
 }
 
-const DISTILLED = /^(?:distill|compactk): (?:distilled|compacted) messages 1\.\.(\d+) of (\d+)/
+const CUT = /^(?:interpolate|distill|compactk): (?:interpolated|distilled|compacted) messages 1\.\.(\d+) of (\d+)/
 const RESULT = /^<(?:background-result|shell|subagent)\b/
 const OPENERS = new Set(["user", "synthetic", "compaction"])
 const OUTCOMES = { succeeded: "ok", failed: "failed", interrupted: "interrupted" }
@@ -108,7 +108,7 @@ export const group = (messages: Message[]): Session => {
   const tokens = messages.map((message) => Math.ceil(weight(message) / 4))
   const cum: number[] = []
   messages.forEach((_, at) => void (cum[at] = (cum[at - 1] ?? 0) + (tokens[at] ?? 0)))
-  let distilled: Session["distilled"]
+  let interpolated: Session["interpolated"]
   const turns: Turn[] = []
   let count = 0
   messages.forEach((message, at) => {
@@ -151,10 +151,10 @@ export const group = (messages: Message[]): Session => {
     }
     if (message.type === "idle" && message.outcome) turn.outcome = OUTCOMES[message.outcome as keyof typeof OUTCOMES] ?? message.outcome
     if (message.type !== "compaction" && RESULT.test((message.text ?? "").trimStart())) turn.bgDelivered += 1
-    const notice = DISTILLED.exec(message.text ?? "")
-    if (notice) distilled = { k: Number(notice[1]), at: index }
+    const notice = CUT.exec(message.text ?? "")
+    if (notice) interpolated = { k: Number(notice[1]), at: index }
   })
-  return { messages, tokens, cum, turns, distilled, compaction: messages.findIndex((message) => message.type === "compaction") + 1 }
+  return { messages, tokens, cum, turns, interpolated, compaction: messages.findIndex((message) => message.type === "compaction") + 1 }
 }
 
 const main = () => {
@@ -217,19 +217,19 @@ const main = () => {
   const shown = last === "all" ? listed : listed.slice(-Math.max(1, Number(last)))
 
   console.log(
-    `session ${sessionID}: ${messages.length} messages in the live context (the list /distill acts on), ~${cum.at(-1) ?? 0} tok, ${listed.length} turns`,
+    `session ${sessionID}: ${messages.length} messages in the live context (the list /interpolate acts on), ~${cum.at(-1) ?? 0} tok, ${listed.length} turns`,
   )
   console.log(
-    `already distilled: ${
-      session.distilled
-        ? `messages 1..${session.distilled.k} (notice at #${session.distilled.at}; ~${cum[session.distilled.k - 1] ?? 0} tok of them are summarized, so savings count from message ${session.distilled.k + 1})`
+    `already interpolated: ${
+      session.interpolated
+        ? `messages 1..${session.interpolated.k} (notice at #${session.interpolated.at}; ~${cum[session.interpolated.k - 1] ?? 0} tok of them are summarized, so savings count from message ${session.interpolated.k + 1})`
         : "none"
     }`,
   )
   if (session.compaction) {
     console.log(
       session.compaction === 1
-        ? "native compaction at #1: every k covers it, so /distill has no safe k in this session"
+        ? "native compaction at #1: every k covers it, so /interpolate has no safe k in this session"
         : `native compaction at #${session.compaction}: k must stay below it`,
     )
   }
