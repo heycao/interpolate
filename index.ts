@@ -60,6 +60,7 @@ const DISTILLOR = "distillor"
 const SUMMARIZE_JOB = "DISTILLOR JOB: summarize"
 const ADVISE_JOB = "DISTILLOR JOB: advise"
 const SUMMARY_HEADING = "## Objective"
+const REJECTED_QUOTE = 400
 const LEVELS = { momentum: 1, balance: 2, performative: 3 } as const
 type Level = keyof typeof LEVELS
 const LEVEL_NAMES = Object.keys(LEVELS) as Level[]
@@ -214,9 +215,26 @@ function finalReply(messages: ReadonlyArray<unknown>): string {
   return text
 }
 
+const normalizeSummary = (reply: string): string => {
+  let text = reply.trim()
+  for (;;) {
+    const inner = FENCE.exec(text)?.[1]
+    if (inner === undefined) break
+    text = inner.trim()
+  }
+  text = text.replace(/^[ \t]*#{1,6}[ \t]*objective\b/im, SUMMARY_HEADING)
+  const at = text.indexOf(SUMMARY_HEADING)
+  return at === -1 ? text : text.slice(at).trim()
+}
+
 const summaryOf = (reply: string): string => {
-  if (!reply.includes(SUMMARY_HEADING)) throw failure("unusable reply", "unusable", `the reply has no "${SUMMARY_HEADING}" heading`)
-  return reply
+  const text = normalizeSummary(reply)
+  if (!text.includes(SUMMARY_HEADING)) {
+    throw failure("unusable reply", "unusable", `the reply has no "${SUMMARY_HEADING}" heading`, {
+      report: reply.trim().slice(0, REJECTED_QUOTE),
+    })
+  }
+  return text
 }
 
 type Cut = { k: number } | { reason: string; report: string }
@@ -253,6 +271,17 @@ function advisePrompt(sessionID: string, level: Level): string {
 
 function summarizePrompt(transcript: string, template: string): string {
   return [SUMMARIZE_JOB, "Return the completed summary only: no preamble, no code fences, no commentary, no tool calls.", "", transcript, "", template].join("\n")
+}
+
+function correctionPrompt(original: string, rejected: string): string {
+  return [
+    original,
+    "",
+    `The previous reply was refused because it has no "${SUMMARY_HEADING}" heading. Return the completed summary only. The first line must be "${SUMMARY_HEADING}".`,
+    "",
+    "Previous reply:",
+    rejected,
+  ].join("\n")
 }
 
 function extractBuiltinPrompt(storage: {
@@ -433,8 +462,15 @@ export default Plugin.define({
         .filter(Boolean)
         .join("\n\n")
 
+    const quoted = (error: unknown) => {
+      const report = failureFields(error).report
+      return typeof report === "string" && report.trim() ? `\n\n${report.trim()}` : ""
+    }
+
     const retrying = (doing: string, attempt: number, attempts: number, delayMs: number, error: unknown) =>
-      `distill: ${doing} failed — ${describeFailure(error)}; retry ${attempt}/${attempts} in ${seconds(delayMs)}…`
+      `distill: ${doing} failed — ${describeFailure(error)}; retry ${attempt}/${attempts} in ${seconds(delayMs)}…${
+        failureFields(error).label === "unusable reply" ? quoted(error) : ""
+      }`
 
     await ctx.command.transform((editor) => {
       editor.add({
@@ -483,10 +519,19 @@ export default Plugin.define({
           }
           const head = messages.slice(0, k)
           const jobPrompt = summarizePrompt(serialize(head as ReadonlyArray<unknown>), await extractBuiltinPrompt(ctx.storage))
+          let rejected = ""
           await notice(sessionID, `distill: distilling messages 1..${k}…`)
           await announce(sessionID, { phase: "distilling", k })
           const summary = await withRetry(
-            () => consult(sessionID, `distillor summary 1..${k}`, jobPrompt, summaryOf),
+            () =>
+              consult(sessionID, `distillor summary 1..${k}`, rejected ? correctionPrompt(jobPrompt, rejected) : jobPrompt, (reply) => {
+                try {
+                  return summaryOf(reply)
+                } catch (error) {
+                  rejected = reply
+                  throw error
+                }
+              }),
             sleep,
             {
               onRetry: async ({ attempt, attempts, delayMs, error }) => {

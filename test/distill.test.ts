@@ -265,6 +265,14 @@ describe("/distill command", () => {
     expect(h.sent).toHaveLength(1)
   })
 
+  test("drops a preamble and accepts a heading that is not exactly ## Objective", async () => {
+    const h = harness({ rows, replies: [answer("Here is the summary.\n\n# Objective\n- Ship the fix.")] })
+    await plugin.setup(h.ctx)
+    await h.execute()({ sessionID: SESSION, prompt: { text: "2" } })
+    expect(h.storage[ENTRY_KEY]).toEqual({ k: 2, ids: ["u1", "a1"], summary: "## Objective\n- Ship the fix." })
+    expect(h.sent).toHaveLength(1)
+  })
+
   test("refuses k values that are not positive integers without running distillor", async () => {
     const h = harness({ rows })
     await plugin.setup(h.ctx)
@@ -458,11 +466,13 @@ describe("/distill distillation retry", () => {
     await plugin.setup(h.ctx)
     await expect(h.execute()({ sessionID: SESSION, prompt: { text: "2" } })).rejects.toThrow('the reply has no "## Objective" heading')
     expect(h.sent).toHaveLength(2)
+    expect(h.sent[1]!.text).toContain("Previous reply:\nHere is what happened.")
+    expect(h.sent[1]!.text).toContain('The first line must be "## Objective".')
     expect(h.storage[ENTRY_KEY]).toBeUndefined()
     expect(h.synthetics.map((notice) => notice.text)).toEqual([
       DISTILLING,
-      'distill: distilling failed — unusable reply: the reply has no "## Objective" heading; retry 2/2 in 2s…',
-      'distill: distilling failed after 2 attempts — unusable reply: the reply has no "## Objective" heading. Context unchanged.',
+      'distill: distilling failed — unusable reply: the reply has no "## Objective" heading; retry 2/2 in 2s…\n\nHere is what happened.',
+      'distill: distilling failed after 2 attempts — unusable reply: the reply has no "## Objective" heading. Context unchanged.\n\nStill no heading.',
     ])
   }, 10_000)
 
