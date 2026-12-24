@@ -466,8 +466,8 @@ describe("/distill distillation retry", () => {
     await plugin.setup(h.ctx)
     await expect(h.execute()({ sessionID: SESSION, prompt: { text: "2" } })).rejects.toThrow('the reply has no "## Objective" heading')
     expect(h.sent).toHaveLength(2)
-    expect(h.sent[1]!.text).toContain("Previous reply:\nHere is what happened.")
-    expect(h.sent[1]!.text).toContain('The first line must be "## Objective".')
+    expect(h.sent[1]!.text).toContain("Previous reply, which was refused:\nHere is what happened.")
+    expect(h.sent[1]!.text.endsWith('The first line must be "## Objective".')).toBe(true)
     expect(h.storage[ENTRY_KEY]).toBeUndefined()
     expect(h.synthetics.map((notice) => notice.text)).toEqual([
       DISTILLING,

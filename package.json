@@ -1,6 +1,6 @@
 {
   "name": "distill",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "type": "module",
   "description": "OpenCode plugin: /distill <k> distills the first k messages into a summary, keeps the rest verbatim",
   "exports": {
