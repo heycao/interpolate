@@ -370,6 +370,16 @@ describe("/interpolate level names", () => {
     })
   })
 
+  test("retries a profile failure instead of treating dashes as no cut", async () => {
+    const missed = ["Unable to profile session `ses_short`: the profile script returned HTTP 404.", "k: momentum=- balance=- performative=-"].join("\n")
+    const h = harness({ rows, replies: [answer(missed), answer(LEVELS_REPORT)] })
+    await plugin.setup(h.ctx)
+    await h.execute()({ sessionID: SESSION, prompt: { text: "momentum" } })
+    expect(h.sent[1]!.text).toContain("Previous report, which was refused:\n" + missed)
+    expect(h.sent[1]!.text.endsWith(`Session: ${SESSION}`)).toBe(true)
+    expect(h.storage[ENTRY_KEY]).toMatchObject({ k: 2 })
+  }, 10_000)
+
   test("retries an unreadable report once, then fails with that report in the notice", async () => {
     const h = harness({ rows, replies: [answer("No levels here."), answer("Still none.")] })
     await plugin.setup(h.ctx)
@@ -377,7 +387,7 @@ describe("/interpolate level names", () => {
     expect(h.sent).toHaveLength(2)
     expect(h.synthetics.map((notice) => notice.text)).toEqual([
       FINDING,
-      "interpolate: finding the momentum cut failed — unusable report: the report has no k for level 1 (momentum); retry 2/2 in 2s…",
+      "interpolate: finding the momentum cut failed — unusable report: the report has no k for level 1 (momentum); retry 2/2 in 2s…\n\nNo levels here.",
       "interpolate: finding the momentum cut failed after 2 attempts — unusable report: the report has no k for level 1 (momentum). Context unchanged.\n\nStill none.",
     ])
     expect(await h.status(SESSION)).toEqual({ status: { phase: "failed" } })
@@ -646,6 +656,7 @@ describe("interpolator subagent", () => {
     expect(interpolator.permissions).toEqual([
       { action: "*", resource: "*", effect: "deny" },
       { action: "external_directory", resource: "*", effect: "allow" },
+      { action: "shell", resource: expect.stringMatching(/^bun .*\/interpolate\/profile\.ts$/), effect: "allow" },
       { action: "shell", resource: expect.stringMatching(/^bun .*\/interpolate\/profile\.ts \*$/), effect: "allow" },
     ])
     expect(interpolator.system).toContain("--procedure")

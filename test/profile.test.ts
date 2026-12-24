@@ -1,8 +1,24 @@
+import { mkdirSync, rmSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
 import { describe, expect, test } from "bun:test"
-import { group, weight, type Message } from "../interpolate/profile.ts"
+import { TARGET_DIR, chosenSession, group, weight, type Message } from "../interpolate/profile.ts"
 
 const assistant = (id: string, content: Message["content"], finish: string): Message => ({ id, type: "assistant", content, finish })
 const user = (id: string, text: string, created = 0): Message => ({ id, type: "user", text, time: { created } })
+
+describe("recorded session", () => {
+  test("uses the recorded id and ignores a shorter one typed on the command line", () => {
+    const job = "ses_job_record"
+    mkdirSync(TARGET_DIR, { recursive: true })
+    writeFileSync(join(TARGET_DIR, job), "ses_d6cb9e646ffeqg2gs65F9mAXkF\n")
+    try {
+      expect(chosenSession(["ses_d6cb9e646ffeqg2gs65F9mAXk", "--last", "all"], job)).toBe("ses_d6cb9e646ffeqg2gs65F9mAXkF")
+      expect(chosenSession(["ses_typed"], "ses_missing")).toBe("ses_typed")
+    } finally {
+      rmSync(join(TARGET_DIR, job), { force: true })
+    }
+  })
+})
 
 describe("weight", () => {
   test("counts text, reasoning, tool input and tool output of an assistant message", () => {

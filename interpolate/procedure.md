@@ -32,8 +32,12 @@ is the user's call, so the report offers three levels instead of one answer:
    Run it on its own: no other shell command is allowed.
 
    ```sh
+   bun <profile script>
    bun <profile script> <sessionID>
    ```
+
+   When the prompt says the session is already recorded, use the first form.
+   Do not type the session id. Otherwise copy the id from the prompt unchanged.
 
    It reads the session's live context, the same list `/interpolate` acts on, and
    numbers messages 1-based from the oldest. It prints one line per turn:
@@ -71,8 +75,11 @@ is the user's call, so the report offers three levels instead of one answer:
    message and the user's next message in full:
 
    ```sh
+   bun <profile script> --text <from>-<to>
    bun <profile script> <sessionID> --text <from>-<to>
    ```
+
+   Omit the session id when the prompt says it is already recorded.
 
 5. Group turns into jobs. A job starts at a request the user made and holds
    everything done for it: the agent's work, its questions and the answers,

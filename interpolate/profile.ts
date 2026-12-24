@@ -54,7 +54,22 @@ const OUTCOMES = { succeeded: "ok", failed: "failed", interrupted: "interrupted"
 const SNIPPET = 90
 const TEXT_LIMIT = 1500
 const GAP_MS = 30 * 60 * 1000
-const USAGE = "usage: bun profile.ts --procedure | bun profile.ts <sessionID> [--last <turns>|all] [--text <from>-<to>]"
+const USAGE = "usage: bun profile.ts --procedure | bun profile.ts [<sessionID>] [--last <turns>|all] [--text <from>-<to>]"
+export const TARGET_DIR = join("/tmp/opencode", "interpolate-target")
+
+export const recordedSession = (jobID: string | undefined): string | undefined => {
+  if (!jobID || !/^[\w-]+$/.test(jobID)) return
+  const path = join(TARGET_DIR, jobID)
+  if (!existsSync(path)) return
+  const id = readFileSync(path, "utf8").trim()
+  return /^[\w-]+$/.test(id) ? id : undefined
+}
+
+export const chosenSession = (argv: readonly string[], jobID: string | undefined): string | undefined => {
+  const recorded = recordedSession(jobID)
+  const typed = argv[0] && !argv[0].startsWith("-") ? argv[0] : undefined
+  return recorded ?? typed
+}
 
 const chars = (value: unknown) => (typeof value === "string" ? value.length : (JSON.stringify(value) ?? "").length)
 
@@ -158,11 +173,14 @@ export const group = (messages: Message[]): Session => {
 }
 
 const main = () => {
-  const [sessionID, ...rest] = process.argv.slice(2)
-  if (rest.includes("--procedure") || sessionID === "--procedure") {
+  const argv = process.argv.slice(2)
+  if (argv.includes("--procedure")) {
     console.log(readFileSync(fileURLToPath(new URL("procedure.md", import.meta.url)), "utf8"))
     return
   }
+  const typed = argv[0] && !argv[0].startsWith("-") ? argv[0] : undefined
+  const sessionID = chosenSession(argv, process.env.OPENCODE_SESSION_ID)
+  const rest = typed ? argv.slice(1) : argv
   const value = (flag: string) => {
     const at = rest.indexOf(flag)
     return at === -1 ? undefined : rest[at + 1]

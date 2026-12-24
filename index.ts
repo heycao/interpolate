@@ -1,8 +1,10 @@
-import { readFileSync } from "node:fs"
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { Agent, Plugin } from "@opencode/plugin"
 import { StatusRpc } from "./rpc.ts"
 import type { Status } from "./status.ts"
+import { TARGET_DIR } from "./interpolate/profile.ts"
 
 const ANCHOR_START = "You MUST use this format for your response"
 const ANCHOR_END = "Do not mention the summary process or that context was compacted."
@@ -253,11 +255,20 @@ const parseCut = (report: string, level: Level): { k?: number; reason?: string }
   return undefined
 }
 
+const UNREAD = /cannot read session|HTTP 404|unable to profile|unexpected reply for session|profile: cannot read/i
+const declaredNoCut = (report: string, level: Level) =>
+  new RegExp(`^[\\t ]*level ${LEVELS[level]} · (?:max )?${level}[\\t ]+no cut:`, "m").test(report) ||
+  /^[\t ]*no (?:cut at any level yet|safe k) —/m.test(report)
+
 const cutOf =
   (level: Level) =>
   (report: string): Cut => {
+    if (UNREAD.test(report)) throw failure("unusable report", "unusable", "the report could not read the session", { report })
     const cut = parseCut(report, level)
     if (!cut) throw failure("unusable report", "unusable", `the report has no k for level ${LEVELS[level]} (${level})`, { report })
+    if (cut.k === undefined && !declaredNoCut(report, level)) {
+      throw failure("unusable report", "unusable", "the report has no cut reason", { report })
+    }
     return cut.k !== undefined ? { k: cut.k } : { reason: cut.reason ?? "the report marks this level as no cut", report }
   }
 
@@ -265,7 +276,21 @@ function advisePrompt(sessionID: string, level: Level): string {
   return [
     ADVISE_JOB,
     `Session: ${sessionID}`,
+    "The session is already recorded for this job. Run the profile script with no session id. Do not type the session id.",
     `The user ran /interpolate ${level}. Report the three levels for this session; the command takes the k for level ${LEVELS[level]} (${level}) from your report.`,
+  ].join("\n")
+}
+
+function adviceCorrection(sessionID: string, level: Level, rejected: string): string {
+  return [
+    advisePrompt(sessionID, level),
+    "",
+    "Previous report, which was refused:",
+    rejected,
+    "",
+    "That report was refused because it did not read the session.",
+    "The session is already recorded. Run the profile script with no session id. Do not type the session id.",
+    `Session: ${sessionID}`,
   ].join("\n")
 }
 
@@ -407,7 +432,7 @@ export default Plugin.define({
           `Job advise: the prompt starts with "${ADVISE_JOB}" or comes from a session mention. It names a session and the user's question. The script rule below applies to this job only.`,
           `First run: bun ${profile} --procedure`,
           "It prints the procedure. Follow it exactly.",
-          `The profile script it refers to is run as: bun ${profile} <sessionID> [--last <turns>|all] [--text <from>-<to>]`,
+          `The profile script it refers to is run as: bun ${profile} [--last <turns>|all] [--text <from>-<to>] when the prompt says the session is already recorded, and otherwise bun ${profile} <sessionID> [--last <turns>|all] [--text <from>-<to>]. Copy a session id unchanged. Never shorten it.`,
           "Run that command on its own. Running that script is the only action you are allowed.",
           "You cannot ask the user anything. State assumptions in the report instead.",
           "End every report with the k: line of the procedure: /interpolate reads a level name from it.",
@@ -417,6 +442,7 @@ export default Plugin.define({
         agent.permissions = [
           { action: "*", resource: "*", effect: "deny" },
           { action: "external_directory", resource: "*", effect: "allow" },
+          { action: "shell", resource: `bun ${profile}`, effect: "allow" },
           { action: "shell", resource: `bun ${profile} *`, effect: "allow" },
         ]
       })
@@ -449,10 +475,13 @@ export default Plugin.define({
         title,
         ...(model ? { model } : {}),
       })
+      mkdirSync(TARGET_DIR, { recursive: true })
+      writeFileSync(join(TARGET_DIR, job.id), sessionID)
       try {
         await ctx.session.prompt({ sessionID: job.id, text: prompt })
         return read(finalReply(await settle(job.id)))
       } finally {
+        rmSync(join(TARGET_DIR, job.id), { force: true })
         await ctx.session.remove({ sessionID: job.id })
       }
     }
@@ -476,7 +505,7 @@ export default Plugin.define({
 
     const retrying = (doing: string, attempt: number, attempts: number, delayMs: number, error: unknown) =>
       `interpolate: ${doing} failed — ${describeFailure(error)}; retry ${attempt}/${attempts} in ${seconds(delayMs)}…${
-        failureFields(error).label === "unusable reply" ? quoted(error) : ""
+        failureFields(error).label === "unusable reply" || failureFields(error).label === "unusable report" ? quoted(error) : ""
       }`
 
     await ctx.command.transform((editor) => {
@@ -497,8 +526,17 @@ export default Plugin.define({
           if (level) {
             const doing = `finding the ${level} cut`
             await notice(sessionID, `interpolate: ${doing}…`)
+            let rejected = ""
             const cut = await withRetry(
-              () => consult(sessionID, `interpolator ${level} cut`, advisePrompt(sessionID, level), cutOf(level)),
+              () =>
+                consult(sessionID, `interpolator ${level} cut`, rejected ? adviceCorrection(sessionID, level, rejected) : advisePrompt(sessionID, level), (reply) => {
+                  try {
+                    return cutOf(level)(reply)
+                  } catch (error) {
+                    rejected = reply
+                    throw error
+                  }
+                }),
               sleep,
               {
                 onRetry: async ({ attempt, attempts, delayMs, error }) => {
