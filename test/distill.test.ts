@@ -201,7 +201,7 @@ describe("/interpolate command", () => {
     await plugin.setup(h.ctx)
     await h.execute()({ sessionID: SESSION, prompt: { text: "2" } })
     expect(h.jobs).toHaveLength(1)
-    expect(h.jobs[0]).toMatchObject({ agent: "interpolate", title: "interpolate summary 1..2", model: { providerID: "provider", id: "model" } })
+    expect(h.jobs[0]).toMatchObject({ agent: "interpolator", title: "interpolator summary 1..2", model: { providerID: "provider", id: "model" } })
     expect(h.jobs[0]!.parentID).toBeUndefined()
     expect(h.sent.map((item) => item.sessionID)).toEqual([h.jobs[0]!.id])
     expect(h.removed).toEqual([h.jobs[0]!.id])
@@ -210,7 +210,7 @@ describe("/interpolate command", () => {
   test("uses the interpolate agent's model instead of the session's when one is configured", async () => {
     const h = harness({ rows })
     await plugin.setup(h.ctx)
-    h.agents["interpolate"]!.model = { providerID: "opencode", id: "deepseek-v4.1-flash-free", variant: "default" }
+    h.agents["interpolator"]!.model = { providerID: "opencode", id: "deepseek-v4.1-flash-free", variant: "default" }
     await h.execute()({ sessionID: SESSION, prompt: { text: "2" } })
     expect(h.jobs[0]!.model).toEqual({ providerID: "opencode", id: "deepseek-v4.1-flash-free", variant: "default" })
   })
@@ -289,7 +289,7 @@ describe("/interpolate level names", () => {
     const h = harness({ rows, replies: [answer(LEVELS_REPORT)] })
     await plugin.setup(h.ctx)
     await h.execute()({ sessionID: SESSION, prompt: { text: "momentum" } })
-    expect(h.jobs.map((job) => job.title)).toEqual(["interpolate momentum cut", "interpolate summary 1..2"])
+    expect(h.jobs.map((job) => job.title)).toEqual(["interpolator momentum cut", "interpolator summary 1..2"])
     expect(h.sent[0]!.text.startsWith("INTERPOLATE JOB: advise\nSession: ses_test\n")).toBe(true)
     expect(h.sent[0]!.text).toContain("/interpolate momentum")
     expect(h.sent[1]!.text.startsWith("INTERPOLATE JOB: summarize\n")).toBe(true)
@@ -314,14 +314,14 @@ describe("/interpolate level names", () => {
     await plugin.setup(second.ctx)
     await second.execute()({ sessionID: SESSION, prompt: { text: "balance" } })
     expect(second.storage[ENTRY_KEY]).toMatchObject({ k: 2 })
-    expect(second.jobs.map((job) => job.title)).toEqual(["interpolate balance cut", "interpolate summary 1..2"])
+    expect(second.jobs.map((job) => job.title)).toEqual(["interpolator balance cut", "interpolator summary 1..2"])
   })
 
   test("accepts a level name in any letter case", async () => {
     const h = harness({ rows, replies: [answer(LEVELS_REPORT)] })
     await plugin.setup(h.ctx)
     await h.execute()({ sessionID: SESSION, prompt: { text: "PERFORMATIVE" } })
-    expect(h.jobs.map((job) => job.title)).toEqual(["interpolate performative cut", "interpolate summary 1..3"])
+    expect(h.jobs.map((job) => job.title)).toEqual(["interpolator performative cut", "interpolator summary 1..3"])
     expect(h.storage[ENTRY_KEY]).toMatchObject({ k: 3 })
   })
 
@@ -636,28 +636,29 @@ describe("withRetry", () => {
   })
 })
 
-describe("interpolate subagent", () => {
+describe("interpolator subagent", () => {
   test("is registered as a subagent that advises, summarizes only on the job prompt, and may only run the profile script", async () => {
     const h = harness()
     await plugin.setup(h.ctx)
-    const interpolate = h.agents["interpolate"]!
-    expect(interpolate).toMatchObject({ name: "Interpolate", mode: "subagent" })
-    expect(h.agents["interpolate-advisor"]).toBeUndefined()
-    expect(interpolate.permissions).toEqual([
+    const interpolator = h.agents["interpolator"]!
+    expect(interpolator).toMatchObject({ name: "Interpolator", mode: "subagent" })
+    expect(h.agents["interpolate"]).toBeUndefined()
+    expect(interpolator.permissions).toEqual([
       { action: "*", resource: "*", effect: "deny" },
       { action: "external_directory", resource: "*", effect: "allow" },
       { action: "shell", resource: expect.stringMatching(/^bun .*\/interpolate\/profile\.ts \*$/), effect: "allow" },
     ])
-    expect(interpolate.system).toContain("--procedure")
-    expect(interpolate.system).toContain("interpolate/profile.ts")
-    expect(interpolate.system).not.toContain("procedure.md")
-    expect(interpolate.system).toContain("INTERPOLATE JOB: summarize")
-    expect(interpolate.system).toContain("INTERPOLATE JOB: advise")
-    expect(interpolate.system).toContain("/interpolate momentum")
-    expect(interpolate.system).toContain("k: line")
-    expect(interpolate.system).toContain("Never summarize a session in the advise job")
-    expect(interpolate.system).toContain("/interpolate <k>")
-    expect(interpolate.description).toContain("momentum, balance and performative")
+    expect(interpolator.system).toContain("--procedure")
+    expect(interpolator.system).toContain("interpolate/profile.ts")
+    expect(interpolator.system).not.toContain("procedure.md")
+    expect(interpolator.system).toContain("You are interpolator")
+    expect(interpolator.system).toContain("INTERPOLATE JOB: summarize")
+    expect(interpolator.system).toContain("INTERPOLATE JOB: advise")
+    expect(interpolator.system).toContain("/interpolate momentum")
+    expect(interpolator.system).toContain("k: line")
+    expect(interpolator.system).toContain("Never summarize a session in the advise job")
+    expect(interpolator.system).toContain("/interpolate <k>")
+    expect(interpolator.description).toContain("momentum, balance and performative")
   })
 })
 

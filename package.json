@@ -1,6 +1,6 @@
 {
   "name": "interpolate",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "type": "module",
   "description": "OpenCode plugin: /interpolate <k> interpolates the first k messages into a summary, keeps the rest verbatim",
   "exports": {

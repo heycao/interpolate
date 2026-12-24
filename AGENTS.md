@@ -5,7 +5,7 @@ into a summary using OpenCode's built-in compaction prompt; messages after k sta
 verbatim. In place of k it also takes a level name from the interpolate
 report: `momentum`, `balance` or `performative`.
 
-The `interpolate` subagent (`interpolate/`) advises on where to cut a session and
+The `interpolator` subagent (`interpolate/`) advises on where to cut a session and
 writes the summary for `/interpolate <k>` in a temporary session.
 
 ## Notes for the agent

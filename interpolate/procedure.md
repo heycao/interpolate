@@ -1,4 +1,4 @@
-# interpolate
+# interpolator
 
 Produce interpolation options for a session. Output options only — the user
 chooses and runs `/interpolate <k>`, `/interpolate momentum`, `/interpolate balance` or
